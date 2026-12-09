@@ -26,13 +26,22 @@ function(eyevm_apply_options target)
     target_link_libraries(${target} PRIVATE eyevm_options)
 endfunction()
 
+# --- Ошибки ---
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/errors.cpp")
+    add_library(eyevm_errors STATIC src/errors.cpp)
+    target_link_libraries(eyevm_errors PUBLIC eyevm_options)
+endif()
+
 # --- Загрузчик ---
 add_library(eyevm_loader STATIC src/loader.cpp)
 target_link_libraries(eyevm_loader PUBLIC eyevm_options)
+if(TARGET eyevm_errors)
+    target_link_libraries(eyevm_loader PUBLIC eyevm_errors)
+endif()
 
 # --- Рантайм / ядро VM ---
 set(EYEVM_RUNTIME_SOURCES "")
-foreach(name errors interpreter io memory validation vm)
+foreach(name interpreter io memory validation vm)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/${name}.cpp")
         list(APPEND EYEVM_RUNTIME_SOURCES "src/${name}.cpp")
     endif()
@@ -68,6 +77,9 @@ if(EYEVM_BUILD_TESTS AND BUILD_TESTING)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loader_tests.cpp")
         add_executable(loader_tests tests/loader_tests.cpp)
         target_link_libraries(loader_tests PRIVATE eyevm_loader)
+        if(TARGET eyevm_errors)
+            target_link_libraries(loader_tests PRIVATE eyevm_errors)
+        endif()
         add_test(NAME loader_tests COMMAND loader_tests)
 
         if(TARGET eyevm AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh")
@@ -115,11 +127,3 @@ if(BUILD_BENCHMARKS AND EYEVM_HAS_VM)
         target_include_directories(vm_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     endif()
 endif()
-
-### Что учтено при объединении
-
-* **Единый уровень предупреждений и санитайзеров:** `eyevm_options` задаёт `-Wall -Wextra -Wpedantic -Werror`, `include/` и опциональный `-fsanitize=address,undefined` (`EYEVM_SANITIZE=ON`) для всех целей[cite: 11].
-* **Связка `eyevm_loader` и `eyevm_runtime`:** `eyevm_runtime` подключает `eyevm_loader` как `PUBLIC`, поэтому тесты VM и `eyevm` автоматически получают доступ и к заголовкам/символам загрузчика, и к рантайму[cite: 11, 12].
-* **Безопасность при частичном наличии файлов:** каждый дополнительный файл (`src/validation.cpp`, `tests/test_*.cpp`, `tests/cli_tests.sh`, `benchmarks/*.cpp`) проверяется через `EXISTS` / `TARGET`, чтобы конфигурация работала как в полной сборке, так и при поэтапном слиянии веток[cite: 11, 12].
-
-Если при конфигурации CMake или сборке появится ошибка на каком-то конкретном файле или цели — пришлите вывод команды, поправим.

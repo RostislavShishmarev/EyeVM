@@ -80,6 +80,26 @@ int runCheck(const std::filesystem::path& file) {
     return 0;
 }
 
+#ifdef EYEVM_HAS_VM
+void printVmError(const ExitStatus& status, const ErrorState& err) {
+    const ErrorCode effective_code = (status.code != ErrorCode::Ok) ? status.code : err.code;
+    const auto code_num = static_cast<std::uint16_t>(effective_code);
+    std::cerr << "EyeVM runtime error: " << kErrorName(effective_code) << " (" << code_num << ")\n";
+    if (!err.message.empty()) {
+        std::cerr << "  message: " << err.message << "\n";
+    }
+    if (!err.function.empty()) {
+        std::cerr << "  function: " << err.function << " at pc=" << err.pc;
+        if (err.line > 0) {
+            std::cerr << " (line " << err.line << ")";
+        }
+        std::cerr << "\n";
+    } else if (err.line > 0) {
+        std::cerr << "  line: " << err.line << " (pc=" << err.pc << ")\n";
+    }
+}
+#endif
+
 int runProgram(const std::filesystem::path& file) {
     auto program = loader::load(file);
     if (!program) {
@@ -91,12 +111,13 @@ int runProgram(const std::filesystem::path& file) {
     EyeVM vm(std::move(*program));
     const ExitStatus status = vm.run();
     std::cout.flush();
-    if (!status.ok) {
-        std::cerr << formatError(status.error);
+    if (status.code != ErrorCode::Ok) {
+        printVmError(status, vm.lastError());
         return CLI_EXIT_RUNTIME;
     }
     if (MAIN_RETURN_IS_EXIT_CODE) {
-        return static_cast<int>(status.code & 0xFF);
+        const auto raw = static_cast<std::uint64_t>(status.result);
+        return static_cast<int>(raw & 0xFFU);
     }
     return 0;
 #else
