@@ -1,20 +1,76 @@
-# Сборка
+# Build directories
 build/
+Build/
+build-*/
 cmake-build-*/
+
+# CMake generated files
 CMakeFiles/
 CMakeCache.txt
+cmake_install.cmake
+Makefile
+install_manifest.txt
 compile_commands.json
 
-# Артефакты компиляции
+# vcpkg
+vcpkg_installed/
+
+# Prerequisites
+*.d
+
+# Compiled Object files
+*.slo
+*.lo
 *.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Linker files
+*.ilk
+
+# Debugger & debug information files
+*.pdb
+*.dwo
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+*.so.*
+
+# Compiled Static libraries
+*.lai
+*.la
 *.a
+*.lib
+
+# Fortran module files
+*.mod
+*.smod
+
+# Executables
+*.exe
 *.out
+*.app
 
 # Скомпилированный байткод не коммитим (кроме готовых примеров)
 *.eyeb
 
+# Temporary files
+*.tmp
+*.log
+*.bak
+*.swp
+
+# Test output & cache
+Testing/
+.cache/
+
 # IDE и мусор ОС
 .vscode/
 .idea/
-*.swp
 .DS_Store
+
