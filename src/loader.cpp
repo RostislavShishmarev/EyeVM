@@ -1,31 +1,99 @@
-// Загрузчик .eyeb (ТЗ, разд. 6-7).
-//
-// Принцип: файлу не доверяем. Любое число из заголовка сначала сравнивается с
-// лимитами и с реальным размером файла, и только потом по нему выделяется память
-// или вычисляется смещение. Смещения нигде не складываются "вслепую": читалка
-// (Reader) каждый раз сравнивает запрошенный размер с оставшимся.
-
 #include "loader.hpp"
 
 #include "opcodes.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
+#include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <numeric>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
+#include <variant>
 
 namespace {
 
-using eyeb::ConstTag;
+constexpr std::array<char, 4> MAGIC{'E', 'Y', 'E', 'B'};
+constexpr std::uint16_t FORMAT_VERSION_MAJOR = 1;
+constexpr std::uint16_t FORMAT_VERSION_MINOR = 0;
 
-// Минимальные размеры элементов (нужны для проверки "файл достаточно велик")
-constexpr std::uint64_t MIN_CONST_SIZE = 8;  // tag+reserved (4) + int64 (8) или u32 len (4)
+constexpr std::size_t HEADER_SIZE = 32;
+constexpr std::size_t FUNC_ENTRY_SIZE = 12;
+constexpr std::size_t GLOBAL_CELL_SIZE = 8;
+constexpr std::uint64_t MIN_CONST_SIZE = 8;
 
-// Последовательное безопасное чтение из буфера.
+constexpr std::size_t OFF_VERSION_MAJOR = 4;
+constexpr std::size_t OFF_VERSION_MINOR = 6;
+constexpr std::size_t OFF_ENTRY_FUNC = 8;
+constexpr std::size_t OFF_CONST_COUNT = 12;
+constexpr std::size_t OFF_GLOBAL_COUNT = 16;
+constexpr std::size_t OFF_FUNC_COUNT = 20;
+constexpr std::size_t OFF_CODE_SIZE = 24;
+constexpr std::size_t OFF_CHECKSUM = 28;
+
+constexpr std::uint32_t MAX_CONST_COUNT = 670'000;
+constexpr std::uint32_t MAX_CODE_SIZE = 128u * 1024u * 1024u;
+constexpr std::uint32_t MAX_GLOBAL_COUNT = 1'000'000;
+constexpr std::uint32_t MAX_FUNC_COUNT = 65'536;
+constexpr std::uint32_t MAX_STRING_LEN = 1u * 1024u * 1024u;
+constexpr std::uint16_t MAX_ARGC = 6'700;
+constexpr std::uint16_t MAX_NLOCALS = 6'700;
+constexpr std::uint64_t MAX_FILE_SIZE = 512ull * 1024ull * 1024ull;
+
+constexpr std::uint8_t CONST_TAG_INT64 = 0x01;
+constexpr std::uint8_t CONST_TAG_STRING = 0x02;
+
+struct FileHeader {
+    std::uint16_t version_major{};
+    std::uint16_t version_minor{};
+    std::uint32_t entry_func{};
+    std::uint32_t const_count{};
+    std::uint32_t global_count{};
+    std::uint32_t func_count{};
+    std::uint32_t code_size{};
+    std::uint32_t checksum{};
+};
+
+constexpr std::array<std::uint32_t, 256> makeCrcTable() noexcept {
+    std::array<std::uint32_t, 256> table{};
+    for (std::uint32_t i = 0; i < 256; ++i) {
+        std::uint32_t c = i;
+        for (int bit = 0; bit < 8; ++bit) {
+            c = (c & 1u) != 0u ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        }
+        table[i] = c;
+    }
+    return table;
+}
+
+inline constexpr std::array<std::uint32_t, 256> CRC_TABLE = makeCrcTable();
+
+std::uint32_t crc32(std::span<const std::byte> data) noexcept {
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (const std::byte b : data) {
+        crc = CRC_TABLE[(crc ^ std::to_integer<std::uint32_t>(b)) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+template <std::integral T>
+T readLe(std::span<const std::byte, sizeof(T)> bytes) noexcept {
+    std::array<std::byte, sizeof(T)> raw{};
+    std::copy(bytes.begin(), bytes.end(), raw.begin());
+    T value = std::bit_cast<T>(raw);
+    if constexpr (std::endian::native == std::endian::big) {
+        value = std::byteswap(value);
+    }
+    return value;
+}
+
 class Reader {
 public:
     explicit Reader(std::span<const std::byte> bytes) noexcept : buf(bytes) {}
@@ -47,7 +115,7 @@ public:
         if (!chunk) {
             return std::nullopt;
         }
-        return eyeb::readLe<T>(chunk->first<sizeof(T)>());
+        return readLe<T>(chunk->first<sizeof(T)>());
     }
 
 private:
@@ -66,22 +134,13 @@ private:
     return text;
 }
 
-// Чтение поля заголовка по смещению; вызывать только при size >= HEADER_SIZE.
 template <std::integral T>
 [[nodiscard]] T headerField(std::span<const std::byte> bytes, std::size_t offset) noexcept {
-    return eyeb::readLe<T>(bytes.subspan(offset, sizeof(T)).first<sizeof(T)>());
+    return readLe<T>(bytes.subspan(offset, sizeof(T)).first<sizeof(T)>());
 }
 
-// ---------------------------------------------------------------------------
-// Проверка структуры кода (docs/SPECIFICATION.md, п. 2.6)
-//
-// Загрузчик проверяет то, без чего код нельзя безопасно разобрать на инструкции, и ссылки, для которых
-// в ТЗ нет кода ошибки времени исполнения (индекс глобальной, func_id). Всё остальное (индексы
-// констант и локальных, argc в CALL, адреса кучи, стек) проверяет VM при исполнении.
-// ---------------------------------------------------------------------------
-
 [[nodiscard]] std::uint32_t readU32(std::span<const std::uint8_t> bytes) noexcept {
-    return eyeb::readLe<std::uint32_t>(std::as_bytes(bytes).first<sizeof(std::uint32_t)>());
+    return readLe<std::uint32_t>(std::as_bytes(bytes).first<sizeof(std::uint32_t)>());
 }
 
 [[nodiscard]] std::string hexPc(std::uint32_t pc) {
@@ -90,9 +149,34 @@ template <std::integral T>
     return text;
 }
 
+[[nodiscard]] std::string_view constantStringView(const Constant& c) noexcept {
+    if (const auto* s = std::get_if<std::string>(&c)) {
+        return *s;
+    }
+    return {};
+}
+
+[[nodiscard]] std::uint32_t operandSize(OperandEncoding encoding) noexcept {
+    switch (encoding) {
+        case OperandEncoding::None:
+            return 0;
+        case OperandEncoding::U32:
+            return 4;
+        case OperandEncoding::I64:
+            return 8;
+        case OperandEncoding::U32U16:
+            return 6;
+    }
+    return 0;
+}
+
 [[nodiscard]] std::string functionLabel(const LoadedProgram& program, std::uint32_t id) {
-    return "function #" + std::to_string(id) + " (" +
-           std::string(program.constants[program.functions[id].name_const].asStringView()) + ")";
+    const auto name_idx = program.functions[id].name_const;
+    std::string_view name = "<invalid>";
+    if (name_idx < program.constants.size()) {
+        name = constantStringView(program.constants[name_idx]);
+    }
+    return "function #" + std::to_string(id) + " (" + std::string(name) + ")";
 }
 
 [[nodiscard]] std::optional<LoadError> codeError(std::string message, std::string context) {
@@ -108,8 +192,6 @@ template <std::integral T>
     const auto code_size = static_cast<std::uint32_t>(code.size());
     const std::size_t func_count = program.functions.size();
 
-    // Тела функций идут подряд с PC = 0. Порядок записей в таблице функций может быть любым,
-    // поэтому сначала упорядочиваем функции по физическому положению.
     std::vector<std::uint32_t> order(func_count);
     std::iota(order.begin(), order.end(), 0u);
     std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
@@ -124,7 +206,7 @@ template <std::integral T>
     }
 
     std::vector<bool> is_instruction_start(code_size, false);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;  // (pc инструкции, цель)
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
 
     for (std::size_t k = 0; k < order.size(); ++k) {
         const std::uint32_t id = order[k];
@@ -143,54 +225,60 @@ template <std::integral T>
         Opcode last = Opcode::Nop;
         std::uint32_t pc = begin;
         while (pc < end) {
-            const OpcodeInfo* info = findOpcode(code[pc]);
-            if (info == nullptr) {
-                return codeError("unknown opcode 0x" + hexPc(code[pc]).substr(8) + " at pc " + hexPc(pc), label);
+            const std::uint8_t raw_op = code[pc];
+            const OpcodeInfo& info = OPCODE_TABLE[raw_op];
+            if (info.mnemonic.empty()) {
+                return codeError("unknown opcode 0x" + hexPc(raw_op).substr(8) + " at pc " + hexPc(pc),
+                                 label);
             }
-            const auto size = static_cast<std::uint32_t>(instructionSize(*info));
+            const std::uint32_t op_bytes = operandSize(info.encoding);
+            const std::uint32_t size = 1u + op_bytes;
             if (size > end - pc) {
-                return codeError(std::string(info->name) + " at pc " + hexPc(pc) + " needs " +
+                return codeError(std::string(info.mnemonic) + " at pc " + hexPc(pc) + " needs " +
                                      std::to_string(size) + " bytes, but the function ends after " +
                                      std::to_string(end - pc),
                                  label);
             }
             is_instruction_start[pc] = true;
 
-            const auto operands = code.subspan(pc + 1, info->operand_bytes);
-            if (info->operands == OperandKind::GlobalIndex) {
-                if (readU32(operands) >= program.globals_init.size()) {
-                    return codeError(std::string(info->name) + " at pc " + hexPc(pc) + ": global index " +
-                                         std::to_string(readU32(operands)) + " is out of range (" +
+            const auto op = static_cast<Opcode>(raw_op);
+            const auto operands = code.subspan(pc + 1, op_bytes);
+            if (op == Opcode::LoadGlobal || op == Opcode::StoreGlobal) {
+                const std::uint32_t gidx = readU32(operands);
+                if (gidx >= program.globals_init.size()) {
+                    return codeError(std::string(info.mnemonic) + " at pc " + hexPc(pc) +
+                                         ": global index " + std::to_string(gidx) +
+                                         " is out of range (" +
                                          std::to_string(program.globals_init.size()) + " globals)",
                                      label);
                 }
-            } else if (info->operands == OperandKind::Call) {
-                if (readU32(operands) >= func_count) {
-                    return codeError("CALL at pc " + hexPc(pc) + ": func_id " +
-                                         std::to_string(readU32(operands)) + " is out of range (" +
-                                         std::to_string(func_count) + " functions)",
+            } else if (op == Opcode::Call) {
+                const std::uint32_t fid = readU32(operands);
+                if (fid >= func_count) {
+                    return codeError("CALL at pc " + hexPc(pc) + ": func_id " + std::to_string(fid) +
+                                         " is out of range (" + std::to_string(func_count) +
+                                         " functions)",
                                      label);
                 }
-            } else if (info->operands == OperandKind::JumpTarget) {
+            } else if (op == Opcode::Jmp || op == Opcode::Jz || op == Opcode::Jnz) {
                 jumps.emplace_back(pc, readU32(operands));
             }
 
-            last = info->code;
+            last = op;
             pc += size;
         }
 
-        // Функция не должна "проваливаться" в следующую
         if (last != Opcode::Ret && last != Opcode::Halt && last != Opcode::Jmp) {
             return codeError("the last instruction must be RET, HALT or JMP, otherwise execution would fall "
                              "through into the next function",
                              label);
         }
 
-        // Обычные переходы остаются внутри функции и попадают в начало инструкции
         for (const auto& [jump_pc, target] : jumps) {
             if (target < begin || target >= end) {
-                return codeError("jump at pc " + hexPc(jump_pc) + " leaves the function: target " + hexPc(target) +
-                                     " is outside [" + hexPc(begin) + ", " + hexPc(end) + ")",
+                return codeError("jump at pc " + hexPc(jump_pc) + " leaves the function: target " +
+                                     hexPc(target) + " is outside [" + hexPc(begin) + ", " +
+                                     hexPc(end) + ")",
                                  label);
             }
             if (!is_instruction_start[target]) {
@@ -208,9 +296,6 @@ template <std::integral T>
 namespace loader {
 
 std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte> bytes) {
-    using namespace eyeb;
-
-    // 1. Размер файла
     if (bytes.size() > MAX_FILE_SIZE) {
         return fail(ErrorCode::LoadBadSection,
                     "file is too large: " + std::to_string(bytes.size()) + " bytes (limit " +
@@ -224,7 +309,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                     "header");
     }
 
-    // 2-3. Заголовок и сигнатура
     const bool magic_ok = std::equal(MAGIC.begin(), MAGIC.end(), bytes.begin(),
                                      [](char expected, std::byte actual) {
                                          return static_cast<unsigned char>(expected) ==
@@ -244,7 +328,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
     header.code_size = headerField<std::uint32_t>(bytes, OFF_CODE_SIZE);
     header.checksum = headerField<std::uint32_t>(bytes, OFF_CHECKSUM);
 
-    // 4. Версия: major должен совпадать, minor файла не должен быть новее загрузчика
     if (header.version_major != FORMAT_VERSION_MAJOR || header.version_minor > FORMAT_VERSION_MINOR) {
         return fail(ErrorCode::LoadBadVersion,
                     "unsupported format version " + std::to_string(header.version_major) + "." +
@@ -254,7 +337,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                     "header.version");
     }
 
-    // 5. Лимиты
     const auto over_limit = [](const char* field, std::uint32_t value, std::uint32_t limit) {
         return fail(ErrorCode::LoadBadSection,
                     std::string(field) + " = " + std::to_string(value) + " exceeds the limit " +
@@ -274,9 +356,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         return over_limit("code_size", header.code_size, MAX_CODE_SIZE);
     }
 
-    // Файл должен быть не меньше суммы минимальных размеров заявленных секций.
-    // Это защищает от выделения памяти под числа из заголовка, которым нет опоры в файле.
-    // Все слагаемые ограничены лимитами выше, переполнения uint64 быть не может.
     const std::uint64_t payload_size = bytes.size() - HEADER_SIZE;
     const std::uint64_t min_payload = std::uint64_t{header.const_count} * MIN_CONST_SIZE +
                                       std::uint64_t{header.global_count} * GLOBAL_CELL_SIZE +
@@ -290,7 +369,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                     "header");
     }
 
-    // 6. CRC32 всего, что идёт после заголовка
     const auto payload = bytes.subspan(HEADER_SIZE);
     const std::uint32_t actual_crc = crc32(payload);
     if (actual_crc != header.checksum) {
@@ -302,7 +380,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
 
     Reader reader(payload);
 
-    // 7. Пул констант
     std::vector<Constant> constants;
     constants.reserve(header.const_count);
     for (std::uint32_t i = 0; i < header.const_count; ++i) {
@@ -319,14 +396,14 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         }
 
         Constant constant;
-        if (*tag == std::to_underlying(ConstTag::Int64)) {
+        if (*tag == CONST_TAG_INT64) {
             const auto value = reader.read<std::int64_t>();
             if (!value) {
                 return fail(ErrorCode::LoadBadConst, "unexpected end of file in int64 payload",
                             context);
             }
-            constant.value = *value;
-        } else if (*tag == std::to_underlying(ConstTag::String)) {
+            constant = *value;
+        } else if (*tag == CONST_TAG_STRING) {
             const auto length = reader.read<std::uint32_t>();
             if (!length) {
                 return fail(ErrorCode::LoadBadConst, "unexpected end of file in string length",
@@ -345,7 +422,7 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                                 " exceeds the remaining file size",
                             context);
             }
-            constant.value = std::string(reinterpret_cast<const char*>(chunk->data()), chunk->size());
+            constant = std::string(reinterpret_cast<const char*>(chunk->data()), chunk->size());
         } else {
             return fail(ErrorCode::LoadBadConst,
                         "unknown constant tag " + std::to_string(static_cast<unsigned>(*tag)),
@@ -354,7 +431,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         constants.push_back(std::move(constant));
     }
 
-    // 8. Инициализация глобальных переменных
     std::vector<std::int64_t> globals;
     globals.reserve(header.global_count);
     for (std::uint32_t i = 0; i < header.global_count; ++i) {
@@ -367,7 +443,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         globals.push_back(*value);
     }
 
-    // 9. Таблица функций
     std::vector<FunctionMeta> functions;
     functions.reserve(header.func_count);
     for (std::uint32_t i = 0; i < header.func_count; ++i) {
@@ -382,7 +457,8 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         }
         if (*entry_pc >= header.code_size) {
             return fail(ErrorCode::LoadBadFunc,
-                        "entry_pc " + std::to_string(*entry_pc) + " is outside the code segment (size " +
+                        "entry_pc " + std::to_string(*entry_pc) +
+                            " is outside the code segment (size " +
                             std::to_string(header.code_size) + ")",
                         context);
         }
@@ -400,18 +476,19 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         }
         if (*name_const >= constants.size()) {
             return fail(ErrorCode::LoadBadFunc,
-                        "name_const " + std::to_string(*name_const) + " is not a valid constant index",
+                        "name_const " + std::to_string(*name_const) +
+                            " is not a valid constant index",
                         context);
         }
-        if (!constants[*name_const].isString()) {
+        if (!std::holds_alternative<std::string>(constants[*name_const])) {
             return fail(ErrorCode::LoadBadFunc,
-                        "name_const " + std::to_string(*name_const) + " is not a string constant",
+                        "name_const " + std::to_string(*name_const) +
+                            " is not a string constant",
                         context);
         }
         functions.push_back(FunctionMeta{*entry_pc, *argc, *nlocals, *name_const});
     }
 
-    // 10. Кодовый сегмент; после него файл обязан закончиться
     const auto code_bytes = reader.take(header.code_size);
     if (!code_bytes) {
         return fail(ErrorCode::LoadBadSection, "code segment runs past the end of file", "code");
@@ -425,11 +502,11 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
     std::transform(code_bytes->begin(), code_bytes->end(), code.begin(),
                    [](std::byte b) { return std::to_integer<std::uint8_t>(b); });
 
-    // Точка входа: существующая функция без аргументов
     if (header.entry_func >= functions.size()) {
         return fail(ErrorCode::LoadBadEntry,
-                    "entry_func " + std::to_string(header.entry_func) + " is not a valid function index (" +
-                        std::to_string(functions.size()) + " functions)",
+                    "entry_func " + std::to_string(header.entry_func) +
+                        " is not a valid function index (" + std::to_string(functions.size()) +
+                        " functions)",
                     "header.entry_func");
     }
     if (functions[header.entry_func].argc != 0) {
@@ -437,7 +514,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                     "function #" + std::to_string(header.entry_func));
     }
 
-    // 11. Готовая программа
     LoadedProgram program;
     program.code = std::move(code);
     program.constants = std::move(constants);
@@ -445,7 +521,6 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
     program.globals_init = std::move(globals);
     program.entry_func = header.entry_func;
 
-    // 12. Структура кода
     if (auto error = validateCode(program)) {
         return std::unexpected(std::move(*error));
     }
@@ -455,44 +530,43 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
 std::expected<LoadedProgram, LoadError> load(const std::filesystem::path& file) {
     const std::string name = file.string();
 
-    // 1. Открыть файл, проверить размер
     std::error_code ec;
     if (!std::filesystem::is_regular_file(file, ec)) {
-        return fail(ErrorCode::LoadIo,
+        return fail(ErrorCode::LoadTruncated,
                     ec ? "cannot access file: " + ec.message() : "not a regular file", name);
     }
     const std::uintmax_t size = std::filesystem::file_size(file, ec);
     if (ec) {
-        return fail(ErrorCode::LoadIo, "cannot get file size: " + ec.message(), name);
+        return fail(ErrorCode::LoadTruncated, "cannot get file size: " + ec.message(), name);
     }
-    if (size > eyeb::MAX_FILE_SIZE) {
+    if (size > MAX_FILE_SIZE) {
         return fail(ErrorCode::LoadBadSection,
                     "file is too large: " + std::to_string(size) + " bytes (limit " +
-                        std::to_string(eyeb::MAX_FILE_SIZE) + ")",
+                        std::to_string(MAX_FILE_SIZE) + ")",
                     name);
     }
 
     std::ifstream stream(file, std::ios::binary);
     if (!stream) {
-        return fail(ErrorCode::LoadIo, "cannot open file for reading", name);
+        return fail(ErrorCode::LoadTruncated, "cannot open file for reading", name);
     }
     std::vector<std::byte> buffer(static_cast<std::size_t>(size));
     stream.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
     if (static_cast<std::size_t>(stream.gcount()) != buffer.size()) {
-        return fail(ErrorCode::LoadIo, "failed to read the whole file", name);
+        return fail(ErrorCode::LoadTruncated, "failed to read the whole file", name);
     }
 
     auto program = loadFromMemory(buffer);
     if (!program) {
-        // Добавляем имя файла к контексту: так видно, какой файл виноват.
         program.error().context = name + ": " + program.error().context;
     }
     return program;
 }
 
 std::string formatLoadError(const LoadError& error) {
-    std::string text = "EyeVM load error: " + std::string(errorName(error.code)) + " (" +
-                       std::to_string(errorNumber(error.code)) + ")\n";
+    const auto code_num = static_cast<std::uint16_t>(error.code);
+    std::string text = "EyeVM load error: " + std::string(kErrorName(error.code)) + " (" +
+                       std::to_string(code_num) + ")\n";
     if (!error.context.empty()) {
         text += "  at: " + error.context + "\n";
     }

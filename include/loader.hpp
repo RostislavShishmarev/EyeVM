@@ -12,14 +12,6 @@
 #include "bytecode.hpp"
 #include "errors.hpp"
 
-struct LoadedProgram {
-    std::vector<std::uint8_t> code;
-    std::vector<Constant> constants;
-    std::vector<FunctionMeta> functions;
-    std::vector<std::int64_t> globals_init;
-    std::uint32_t entry_func{};
-};
-
 struct LoadError {
     ErrorCode code{};
     std::string message;

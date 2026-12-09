@@ -1,12 +1,3 @@
-// CLI-утилита eyevm (ТЗ, разд. 5б и 13г).
-//
-//   eyevm run   program.eyeb   загрузить и выполнить программу
-//   eyevm check program.eyeb   только проверить, что файл загружается
-//   eyevm --version | --help
-//
-// Коды возврата процесса: 0 успех, 1 ошибка исполнения, 2 ошибка загрузки,
-// 3 ошибка компиляции (для eyecc), 4 неверное использование CLI.
-
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -14,14 +5,13 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 
-#include "bytecode.hpp"
 #include "errors.hpp"
 #include "loader.hpp"
-#include "opcodes.hpp"
 
 #ifdef EYEVM_HAS_VM
-#include "vm.hpp"  // EyeVM, ExitStatus (ответственный: интерпретатор)
+#include "vm.hpp"
 #endif
 
 #ifndef EYEVM_VERSION
@@ -34,16 +24,16 @@ constexpr int CLI_EXIT_RUNTIME = 1;
 constexpr int CLI_EXIT_LOAD = 2;
 constexpr int CLI_EXIT_USAGE = 4;
 
-constexpr std::uint16_t EYEVM_FORMAT_VERSION_MAJOR = 1;
-constexpr std::uint16_t EYEVM_FORMAT_VERSION_MINOR = 0;
+constexpr std::uint16_t FORMAT_VERSION_MAJOR = 1;
+constexpr std::uint16_t FORMAT_VERSION_MINOR = 0;
 
-// ОТКРЫТЫЙ ВОПРОС к ТЗ: в 17д сказано, что значение, возвращённое main, становится
-// кодом завершения, а в 13г код 0 = "успех". Пока выбран вариант 17д.
-// Чтобы всегда возвращать 0 при успешном завершении, поставьте false.
 constexpr bool MAIN_RETURN_IS_EXIT_CODE = true;
 
-std::string_view constantAsStringView(const Constant& c) noexcept {
-    return c.asStringView();
+std::string_view constantStringOrFallback(const Constant& c, std::string_view fallback) noexcept {
+    if (const auto* s = std::get_if<std::string>(&c)) {
+        return *s;
+    }
+    return fallback;
 }
 
 void printUsage(std::ostream& out) {
@@ -59,7 +49,7 @@ void printUsage(std::ostream& out) {
 
 int usageError(const std::string& message) {
     const auto code_num = static_cast<std::uint16_t>(ErrorCode::Usage);
-    std::cerr << "EyeVM usage error: " << errorName(ErrorCode::Usage) << " ("
+    std::cerr << "EyeVM usage error: " << kErrorName(ErrorCode::Usage) << " ("
               << code_num << ")\n"
               << "  message: " << message << "\n"
               << "Try 'eyevm --help'.\n";
@@ -72,13 +62,15 @@ int runCheck(const std::filesystem::path& file) {
         std::cerr << loader::formatLoadError(program.error());
         return CLI_EXIT_LOAD;
     }
-    const auto& entry = program->functions[program->entry_func];
     std::string_view entry_name = "<invalid>";
-    if (entry.name_const < program->constants.size()) {
-        entry_name = constantAsStringView(program->constants[entry.name_const]);
+    if (program->entry_func < program->functions.size()) {
+        const auto& entry = program->functions[program->entry_func];
+        if (entry.name_const < program->constants.size()) {
+            entry_name = constantStringOrFallback(program->constants[entry.name_const], "<invalid>");
+        }
     }
     std::cout << "OK: " << file.string() << "\n"
-              << "  format version: " << EYEVM_FORMAT_VERSION_MAJOR << "." << EYEVM_FORMAT_VERSION_MINOR << "\n"
+              << "  format version: " << FORMAT_VERSION_MAJOR << "." << FORMAT_VERSION_MINOR << "\n"
               << "  entry function: " << entry_name << " (#"
               << program->entry_func << ")\n"
               << "  constants:      " << program->constants.size() << "\n"
@@ -96,10 +88,6 @@ int runProgram(const std::filesystem::path& file) {
     }
 
 #ifdef EYEVM_HAS_VM
-    // Контракт с интерпретатором (согласовать с его автором, см. docs/SPECIFICATION.md, п. 6.3):
-    //   ExitStatus::ok    - программа дошла до HALT/RET из main без ошибки
-    //   ExitStatus::code  - значение, возвращённое main (std::int64_t)
-    //   ExitStatus::error - ErrorState с диагностикой, если ok == false
     EyeVM vm(std::move(*program));
     const ExitStatus status = vm.run();
     std::cout.flush();
@@ -133,8 +121,8 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (command == "--version") {
-        std::cout << "eyevm " << EYEVM_VERSION << " (.eyeb format " << EYEVM_FORMAT_VERSION_MAJOR << "."
-                  << EYEVM_FORMAT_VERSION_MINOR << ")\n";
+        std::cout << "eyevm " << EYEVM_VERSION << " (.eyeb format "
+                  << FORMAT_VERSION_MAJOR << "." << FORMAT_VERSION_MINOR << ")\n";
         return 0;
     }
     if (command == "run" || command == "check") {

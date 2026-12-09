@@ -64,6 +64,6 @@ if(EYEVM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loader_tests.
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh")
         add_test(NAME eyevm_cli
                  COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh"
-                         $<TARGET_FILE:eyevm>$<TARGET_FILE:loader_tests>)
+                         $<TARGET_FILE:eyevm> $<TARGET_FILE:loader_tests>)
     endif()
 endif()
