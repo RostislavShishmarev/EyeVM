@@ -1,4 +1,4 @@
-mv CHECK_C_COMPILER_FLAG(VERSION 3.25)
+cmake_minimum_required(VERSION 3.25)
 project(EyeVM VERSION 0.1.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
@@ -54,14 +54,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/eyecc.cpp")
 endif()
 
 # --- Тесты ----------------------------------------------------------------------
-if(EYEVM_BUILD_TESTS)
+if(EYEVM_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loader_tests.cpp")
     enable_testing()
 
     add_executable(loader_tests tests/loader_tests.cpp)
     target_link_libraries(loader_tests PRIVATE eyevm_loader)
     add_test(NAME loader_tests COMMAND loader_tests)
 
-    add_test(NAME eyevm_cli
-             COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh"
-                     $<TARGET_FILE:eyevm> $<TARGET_FILE:loader_tests>)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh")
+        add_test(NAME eyevm_cli
+                 COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh"
+                         $<TARGET_FILE:eyevm>$<TARGET_FILE:loader_tests>)
+    endif()
 endif()

@@ -72,7 +72,6 @@ template <std::integral T>
     return eyeb::readLe<T>(bytes.subspan(offset, sizeof(T)).first<sizeof(T)>());
 }
 
-
 // ---------------------------------------------------------------------------
 // Проверка структуры кода (docs/SPECIFICATION.md, п. 2.6)
 //
@@ -101,6 +100,10 @@ template <std::integral T>
 }
 
 [[nodiscard]] std::optional<LoadError> validateCode(const LoadedProgram& program) {
+    if (program.functions.empty()) {
+        return codeError("code segment has no functions", "code");
+    }
+
     const std::span<const std::uint8_t> code(program.code);
     const auto code_size = static_cast<std::uint32_t>(code.size());
     const std::size_t func_count = program.functions.size();

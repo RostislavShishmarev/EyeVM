@@ -34,8 +34,6 @@ inline constexpr std::size_t OFF_GLOBAL_COUNT = 16;
 inline constexpr std::size_t OFF_FUNC_COUNT = 20;
 inline constexpr std::size_t OFF_CODE_SIZE = 24;
 inline constexpr std::size_t OFF_CHECKSUM = 28;
-
-.
 inline constexpr std::uint32_t MAX_CONST_COUNT = 670'000; 
 inline constexpr std::uint32_t MAX_CODE_SIZE = 128u * 1024u * 1024u; 
 inline constexpr std::uint32_t MAX_GLOBAL_COUNT = 1'000'000;
