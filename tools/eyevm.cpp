@@ -1,11 +1,3 @@
-// CLI-утилита eyevm (ТЗ, разд. 5б и 13г).
-//
-//   eyevm run   program.eyeb   загрузить и выполнить программу
-//   eyevm check program.eyeb   только проверить, что файл загружается
-//   eyevm --version | --help
-//
-// Коды возврата процесса: 0 успех, 1 ошибка исполнения, 2 ошибка загрузки,
-// 3 ошибка компиляции (для eyecc), 4 неверное использование CLI.
 
 #include <cstdint>
 #include <filesystem>
@@ -19,7 +11,7 @@
 #include "loader.hpp"
 
 #ifdef EYEVM_HAS_VM
-#include "vm.hpp"  // EyeVM, ExitStatus (ответственный: интерпретатор)
+#include "vm.hpp"
 #endif
 
 #ifndef EYEVM_VERSION
@@ -31,10 +23,6 @@ namespace {
 constexpr int CLI_EXIT_RUNTIME = 1;
 constexpr int CLI_EXIT_LOAD = 2;
 constexpr int CLI_EXIT_USAGE = 4;
-
-// ОТКРЫТЫЙ ВОПРОС к ТЗ: в 17д сказано, что значение, возвращённое main, становится
-// кодом завершения, а в 13г код 0 = "успех". Пока выбран вариант 17д.
-// Чтобы всегда возвращать 0 при успешном завершении, поставьте false.
 constexpr bool MAIN_RETURN_IS_EXIT_CODE = true;
 
 void printUsage(std::ostream& out) {
@@ -82,10 +70,6 @@ int runProgram(const std::filesystem::path& file) {
     }
 
 #ifdef EYEVM_HAS_VM
-    // Контракт с интерпретатором (согласовать с его автором, см. docs/SPECIFICATION.md, п. 6.3):
-    //   ExitStatus::ok    - программа дошла до HALT/RET из main без ошибки
-    //   ExitStatus::code  - значение, возвращённое main (std::int64_t)
-    //   ExitStatus::error - ErrorState с диагностикой, если ok == false
     EyeVM vm(std::move(*program));
     const ExitStatus status = vm.run();
     std::cout.flush();
@@ -104,7 +88,7 @@ int runProgram(const std::filesystem::path& file) {
 #endif
 }
 
-}  // namespace
+}
 
 int main(int argc, char** argv) {
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
