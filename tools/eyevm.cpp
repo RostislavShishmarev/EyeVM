@@ -1,4 +1,4 @@
-// CLI-утилита eyevm (ТЗ, разд. 56 и 13г).
+// CLI-утилита eyevm (ТЗ, разд. 5б и 13г).
 //
 //   eyevm run   program.eyeb   загрузить и выполнить программу
 //   eyevm check program.eyeb   только проверить, что файл загружается
@@ -21,7 +21,7 @@
 #include "opcodes.hpp"
 
 #ifdef EYEVM_HAS_VM
-#include "vm.hpp" // EyeVM, ExitStatus (ответственный: интерпретатор)
+#include "vm.hpp"  // EyeVM, ExitStatus (ответственный: интерпретатор)
 #endif
 
 #ifndef EYEVM_VERSION
@@ -78,8 +78,7 @@ int runCheck(const std::filesystem::path& file) {
         entry_name = constantAsStringView(program->constants[entry.name_const]);
     }
     std::cout << "OK: " << file.string() << "\n"
-              << "  format version: " << EYEVM_FORMAT_VERSION_MAJOR << "." << EYEVM_FORMAT_VERSION_MINOR
-              << "\n"
+              << "  format version: " << EYEVM_FORMAT_VERSION_MAJOR << "." << EYEVM_FORMAT_VERSION_MINOR << "\n"
               << "  entry function: " << entry_name << " (#"
               << program->entry_func << ")\n"
               << "  constants:      " << program->constants.size() << "\n"
@@ -98,9 +97,9 @@ int runProgram(const std::filesystem::path& file) {
 
 #ifdef EYEVM_HAS_VM
     // Контракт с интерпретатором (согласовать с его автором, см. docs/SPECIFICATION.md, п. 6.3):
-    // ExitStatus::ok   - программа дошла до HALT/RET из main без ошибки
-    // ExitStatus::code - значение, возвращённое main (std::int64_t)
-    // ExitStatus::error - ErrorState с диагностикой, если ok == false
+    //   ExitStatus::ok    - программа дошла до HALT/RET из main без ошибки
+    //   ExitStatus::code  - значение, возвращённое main (std::int64_t)
+    //   ExitStatus::error - ErrorState с диагностикой, если ok == false
     EyeVM vm(std::move(*program));
     const ExitStatus status = vm.run();
     std::cout.flush();
