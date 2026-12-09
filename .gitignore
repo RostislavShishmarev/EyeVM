@@ -1,0 +1,20 @@
+# Сборка
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+
+# Артефакты компиляции
+*.o
+*.a
+*.out
+
+# Скомпилированный байткод не коммитим (кроме готовых примеров)
+*.eyeb
+
+# IDE и мусор ОС
+.vscode/
+.idea/
+*.swp
+.DS_Store
