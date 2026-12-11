@@ -1,6 +1,8 @@
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
+#include <new>
 #include <span>
 #include <string>
 #include <string_view>
@@ -9,6 +11,7 @@
 
 #include "errors.hpp"
 #include "loader.hpp"
+#include "eyevm_cli.hpp"
 
 #ifdef EYEVM_HAS_VM
 #include "vm.hpp"
@@ -26,8 +29,6 @@ constexpr int CLI_EXIT_USAGE = 4;
 
 constexpr std::uint16_t FORMAT_VERSION_MAJOR = 1;
 constexpr std::uint16_t FORMAT_VERSION_MINOR = 0;
-
-constexpr bool MAIN_RETURN_IS_EXIT_CODE = true;
 
 std::string_view constantStringOrFallback(const Constant& c, std::string_view fallback) noexcept {
     if (const auto* s = std::get_if<std::string>(&c)) {
@@ -56,11 +57,37 @@ int usageError(const std::string& message) {
     return CLI_EXIT_USAGE;
 }
 
+int reportLoadError(const LoadError& error) {
+    if (error.out_of_memory) {
+        std::fputs(loader::LOAD_OUT_OF_MEMORY_MESSAGE.data(), stderr);
+        return CLI_EXIT_RUNTIME;
+    }
+    std::cerr << loader::formatLoadError(error);
+    return CLI_EXIT_LOAD;
+}
+
+#ifdef EYEVM_HAS_VM
+void reportRuntimeSummary(const ErrorCode code, const char* message) {
+    const auto name = kErrorName(code);
+    std::fprintf(stderr, "EyeVM runtime error: %.*s (%u)\n  message: %s\n",
+                 static_cast<int>(name.size()), name.data(), static_cast<unsigned>(code), message);
+}
+
+void reportRuntimeError(const ErrorState& error) {
+    try {
+        const auto text = formatError(error);
+        std::fwrite(text.data(), 1, text.size(), stderr);
+        std::fputc('\n', stderr);
+    } catch (const std::bad_alloc&) {
+        reportRuntimeSummary(error.code, "not enough memory for detailed diagnostics");
+    }
+}
+#endif
+
 int runCheck(const std::filesystem::path& file) {
     const auto program = loader::load(file);
     if (!program) {
-        std::cerr << loader::formatLoadError(program.error());
-        return CLI_EXIT_LOAD;
+        return reportLoadError(program.error());
     }
     std::string_view entry_name = "<invalid>";
     if (program->entry_func < program->functions.size()) {
@@ -80,56 +107,37 @@ int runCheck(const std::filesystem::path& file) {
     return 0;
 }
 
-#ifdef EYEVM_HAS_VM
-void printVmError(const ExitStatus& status, const ErrorState& err) {
-    const ErrorCode effective_code = (status.code != ErrorCode::Ok) ? status.code : err.code;
-    const auto code_num = static_cast<std::uint16_t>(effective_code);
-    std::cerr << "EyeVM runtime error: " << kErrorName(effective_code) << " (" << code_num << ")\n";
-    if (!err.message.empty()) {
-        std::cerr << "  message: " << err.message << "\n";
-    }
-    if (!err.function.empty()) {
-        std::cerr << "  function: " << err.function << " at pc=" << err.pc;
-        if (err.line > 0) {
-            std::cerr << " (line " << err.line << ")";
-        }
-        std::cerr << "\n";
-    } else if (err.line > 0) {
-        std::cerr << "  line: " << err.line << " (pc=" << err.pc << ")\n";
-    }
-}
-#endif
-
 int runProgram(const std::filesystem::path& file) {
     auto program = loader::load(file);
     if (!program) {
-        std::cerr << loader::formatLoadError(program.error());
-        return CLI_EXIT_LOAD;
+        return reportLoadError(program.error());
     }
 
 #ifdef EYEVM_HAS_VM
-    EyeVM vm(std::move(*program));
+    IoContext io;
+    EyeVM vm(std::move(*program), io);
     const ExitStatus status = vm.run();
-    std::cout.flush();
+    const auto flushed = io.flush();
     if (status.code != ErrorCode::Ok) {
-        printVmError(status, vm.lastError());
+        reportRuntimeError(vm.lastError());
         return CLI_EXIT_RUNTIME;
     }
-    if (MAIN_RETURN_IS_EXIT_CODE) {
-        const auto raw = static_cast<std::uint64_t>(status.result);
-        return static_cast<int>(raw & 0xFFU);
+    if (!flushed) {
+        reportRuntimeSummary(flushed.error().code, flushed.error().message.data());
+        return CLI_EXIT_RUNTIME;
     }
-    return 0;
+    const auto raw = static_cast<std::uint64_t>(status.result);
+    return static_cast<int>(raw & 0xFFU);
 #else
     (void)program;
-    std::cerr << "eyevm: this build has no interpreter (src/vm.cpp was not found at build time)\n";
+    std::cerr << "eyevm: this build has no interpreter\n";
     return CLI_EXIT_RUNTIME;
 #endif
 }
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int eyevm_cli::run(int argc, char** argv) try {
     const std::span<char*> args(argv, static_cast<std::size_t>(argc));
 
     if (args.size() < 2) {
@@ -157,4 +165,13 @@ int main(int argc, char** argv) {
         return command == "run" ? runProgram(file) : runCheck(file);
     }
     return usageError("unknown command '" + std::string(command) + "'");
+} catch (const std::bad_alloc&) {
+    std::fputs("EyeVM: not enough memory to complete the command\n", stderr);
+    return CLI_EXIT_RUNTIME;
 }
+
+#ifndef EYEVM_NO_CLI_ENTRY
+int main(int argc, char** argv) {
+    return eyevm_cli::run(argc, argv);
+}
+#endif

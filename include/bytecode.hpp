@@ -7,6 +7,9 @@
 #include <variant>
 #include <vector>
 
+inline constexpr std::uint16_t MAX_ARGUMENTS = 6700;
+inline constexpr std::uint16_t MAX_LOCALS = 6700;
+
 using Constant = std::variant<std::int64_t, std::string>;
 
 struct FunctionMeta {

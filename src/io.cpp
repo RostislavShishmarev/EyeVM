@@ -12,7 +12,8 @@ constexpr IoError END_OF_INPUT{ErrorCode::RunIoEof, "end of input"};
 constexpr IoError INPUT_FAILURE{ErrorCode::RunIoFormat, "input stream failure"};
 constexpr IoError INT_FORMAT{ErrorCode::RunIoFormat, "expected a signed decimal int64"};
 constexpr IoError INT_RANGE{ErrorCode::RunIoFormat, "decimal integer is outside int64 range"};
-constexpr IoError OUTPUT_FAILURE{ErrorCode::RunIoFormat, "output stream write failed"};
+constexpr IoError OUTPUT_FAILURE{ErrorCode::RunIoWrite, "output stream write failed"};
+constexpr IoError FLUSH_FAILURE{ErrorCode::RunIoWrite, "output stream flush failed"};
 
 bool kIsAsciiSpace(const char value) noexcept
 {
@@ -153,4 +154,17 @@ std::expected<void, IoError> IoContext::printStr(const std::string_view value)
 std::expected<void, IoError> IoContext::printEndl()
 {
     return this->kWrite("\n");
+}
+
+std::expected<void, IoError> IoContext::flush() noexcept
+{
+    try {
+        this->output->flush();
+        if (*this->output) {
+            return {};
+        }
+    } catch (...) {
+        // A stream exception mask or sync() can turn a flush failure into an exception.
+    }
+    return std::unexpected(FLUSH_FAILURE);
 }

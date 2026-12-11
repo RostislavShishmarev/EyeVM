@@ -89,6 +89,28 @@ class ShortWriteBuffer : public std::streambuf {
     }
 };
 
+class FailedSyncBuffer : public std::stringbuf {
+    int sync() override { return -1; }
+};
+
+void kTestFlushFailure()
+{
+    for (const bool exceptions : {false, true}) {
+        FailedSyncBuffer buffer;
+        std::ostream output(&buffer);
+        if (exceptions) {
+            output.exceptions(std::ios::badbit);
+        }
+        std::istringstream input;
+        IoContext io(input, output);
+        CHECK(io.printInt(42));
+        CHECK(buffer.str() == "42");
+        const auto flushed = io.flush();
+        CHECK(!flushed && flushed.error().code == ErrorCode::RunIoWrite);
+        CHECK(flushed.error().message.contains("flush"));
+    }
+}
+
 void kTestPartialWriteAndNullInput()
 {
     for (const bool exceptions : {false, true}) {
@@ -100,7 +122,7 @@ void kTestPartialWriteAndNullInput()
         std::istringstream input(std::string("4\0", 2));
         IoContext io(input, output);
         const auto partial = io.printStr("abcd");
-        CHECK(!partial && partial.error().code == ErrorCode::RunIoFormat);
+        CHECK(!partial && partial.error().code == ErrorCode::RunIoWrite);
         CHECK(buffer.written == "ab");
         CHECK(io.readChar() == 52);
         CHECK(io.readChar() == 0);
@@ -164,7 +186,7 @@ void kTestCharactersAndOutput()
     failed_output.exceptions(std::ios::badbit);
     IoContext failed_io(input, failed_output);
     const auto printed = failed_io.printInt(1);
-    CHECK(!printed && printed.error().code == ErrorCode::RunIoFormat);
+    CHECK(!printed && printed.error().code == ErrorCode::RunIoWrite);
     CHECK(!failed_io.printStr({}));
 
     std::istringstream bad_input("1");
@@ -186,6 +208,7 @@ int main()
 {
     kTestInterruptedInput();
     kTestPartialWriteAndNullInput();
+    kTestFlushFailure();
     kTestIntegerInput();
     kTestCharactersAndOutput();
 }

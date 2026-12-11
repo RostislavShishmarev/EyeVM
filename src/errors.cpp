@@ -31,6 +31,7 @@ std::string_view kErrorName(const ErrorCode code) noexcept
     case ErrorCode::RunBadConst: return "RunBadConst";
     case ErrorCode::RunIoEof: return "RunIoEof";
     case ErrorCode::RunIoFormat: return "RunIoFormat";
+    case ErrorCode::RunIoWrite: return "RunIoWrite";
     case ErrorCode::RunInstructionLimit: return "RunInstructionLimit";
     case ErrorCode::CompileSyntax: return "CompileSyntax";
     case ErrorCode::CompileType: return "CompileType";

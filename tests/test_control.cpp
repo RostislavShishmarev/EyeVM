@@ -13,7 +13,11 @@ constexpr VmLimits LEGACY{.strict_bytecode = false};
 
 void kError(EyeVM& vm, const ErrorCode code, const std::uint32_t pc, const std::string_view function)
 {
-    CHECK(vm.run().code == code);
+    const auto actual = vm.run().code;
+    if (actual != code) {
+        std::cerr << "pc=" << pc << " expected " << kErrorName(code) << ", got " << formatError(vm.lastError()) << '\n';
+    }
+    CHECK(actual == code);
     CHECK(vm.lastError().code == code && vm.lastError().pc == pc);
     CHECK(vm.lastError().function == function);
     CHECK(vm.run().code == code);
@@ -69,6 +73,13 @@ void kTestUnusedFunctionMetadata()
     CHECK(legacy_argc.run().code == ErrorCode::Ok);
 
     builder.program.functions[1].argc = 0;
+    builder.program.functions[1].nlocals = MAX_LOCALS + 1;
+    EyeVM locals(builder.program);
+    kError(locals, ErrorCode::LoadBadFunc, child, "child");
+    builder.program.functions[1].nlocals = MAX_LOCALS;
+    EyeVM at_limit(builder.program);
+    CHECK(at_limit.run().code == ErrorCode::Ok);
+    builder.program.functions[1].nlocals = 0;
     for (const auto index : {1u, 2u, 19u}) {
         auto malformed = builder.program;
         malformed.constants[1] = std::string{};
@@ -121,8 +132,8 @@ void kTestUnreachableStaticOperands()
         }
         if (skipped) {
             builder.kPatch(0, builder.kPc());
-            builder.kOp(Opcode::Halt);
         }
+        builder.kOp(Opcode::Halt);
         builder.kFunction("child", 1);
         builder.kOp(Opcode::LoadLocal, 0);
         builder.kOp(Opcode::Ret);
@@ -134,6 +145,51 @@ void kTestUnreachableStaticOperands()
         CHECK(strict.lastError().line == 55 && strict.stackView().empty());
         EyeVM legacy(std::move(builder.program), LEGACY);
         CHECK(legacy.run().code == ErrorCode::Ok);
+    }
+}
+
+void kTestValidationBeforeOutputAndBudget()
+{
+    BytecodeBuilder builder;
+    builder.kFunction();
+    builder.program.constants.emplace_back(std::string("before"));
+    builder.kOp(Opcode::PrintStr, 1);
+    builder.kOp(Opcode::Halt);
+    const auto dormant = builder.kPc();
+    builder.kOp(Opcode::PushConst, 1);
+    builder.kOp(Opcode::Halt);
+
+    std::istringstream input;
+    std::ostringstream output;
+    EyeVM strict(builder.program, IoContext(input, output), VmLimits{.max_instructions = 1});
+    kError(strict, ErrorCode::RunBadConst, dormant, "main");
+    CHECK(output.str().empty());
+
+    EyeVM legacy(std::move(builder.program), IoContext(input, output),
+                 VmLimits{.max_instructions = 1, .strict_bytecode = false});
+    kError(legacy, ErrorCode::RunInstructionLimit, 5, "main");
+    CHECK(output.str() == "before");
+}
+
+void kTestEntryNames()
+{
+    BytecodeBuilder builder;
+    builder.kFunction();
+    builder.kOp(Opcode::Halt);
+    for (const bool strict : {false, true}) {
+        const VmLimits limits{.strict_bytecode = strict};
+        EyeVM valid(builder.program, limits);
+        CHECK(valid.run().code == ErrorCode::Ok);
+        auto invalid = builder.program;
+        invalid.constants[0] = std::string("start");
+        EyeVM wrong(invalid, limits);
+        kError(wrong, ErrorCode::LoadBadEntry, 0, "start");
+        invalid.constants[0] = std::string{};
+        EyeVM empty(invalid, limits);
+        kError(empty, ErrorCode::LoadBadFunc, 0, "");
+        invalid.constants[0] = std::int64_t{0};
+        EyeVM nonstring(std::move(invalid), limits);
+        kError(nonstring, ErrorCode::LoadBadFunc, 0, "");
     }
 }
 
@@ -283,17 +339,19 @@ void kTestReturnBoundary()
     BytecodeBuilder builder;
     builder.kFunction();
     builder.kOp(Opcode::Call, 1, 0); // There is no continuation in main.
+    const auto boundary = builder.kPc();
     builder.kFunction("child");
     builder.kImm(21);
-    const auto ret = builder.kPc();
     builder.kOp(Opcode::Ret);
     EyeVM invalid(builder.program);
-    kError(invalid, ErrorCode::RunBadPc, ret, "child");
-    CHECK(invalid.stackView().size() == 1 && invalid.stackView().front() == 21);
+    kError(invalid, ErrorCode::RunBadPc, boundary, "main");
+    CHECK(invalid.stackView().empty());
 
     builder.program.code.back() = static_cast<std::uint8_t>(Opcode::Halt);
-    EyeVM halt(std::move(builder.program));
-    CHECK(halt.run().code == ErrorCode::Ok);
+    EyeVM strict(builder.program);
+    kError(strict, ErrorCode::RunBadPc, boundary, "main");
+    EyeVM legacy(std::move(builder.program), LEGACY);
+    CHECK(legacy.run().code == ErrorCode::Ok);
 }
 
 void kTestUnsortedFunctions()
@@ -328,6 +386,7 @@ void kTestInfiniteBudget()
     branch.kFunction();
     branch.kImm(1);
     branch.kOp(Opcode::Jnz, 0);
+    branch.kOp(Opcode::Halt);
     EyeVM conditional(std::move(branch.program), VmLimits{.max_instructions = 5});
     kError(conditional, ErrorCode::RunInstructionLimit, 9, "main");
     CHECK(conditional.stackView().size() == 1 && conditional.stackView().front() == 1);
@@ -376,6 +435,8 @@ int main()
     kTestOperandTargets();
     kTestUnusedFunctionMetadata();
     kTestUnreachableStaticOperands();
+    kTestValidationBeforeOutputAndBudget();
+    kTestEntryNames();
     kTestLastByte();
     kTestEntryInsideOperand();
     kTestInvalidLayout();

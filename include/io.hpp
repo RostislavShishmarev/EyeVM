@@ -25,6 +25,7 @@ class IoContext {
     std::expected<void, IoError> printChar(char value);
     std::expected<void, IoError> printStr(std::string_view value);
     std::expected<void, IoError> printEndl();
+    std::expected<void, IoError> flush() noexcept;
 
   private:
     std::expected<char, IoError> kReadByte(bool peek);

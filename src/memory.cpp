@@ -189,7 +189,7 @@ std::expected<void, ErrorCode> Heap::freeBlock(const std::uint64_t addr)
             this->retired_starts[addr - HEAP_BASE]) {
             return std::unexpected(ErrorCode::RunDoubleFree);
         }
-        return std::unexpected(ErrorCode::RunInvalidFree);
+        return std::unexpected(ErrorCode::RunBadAddress);
     }
     const auto index = *block;
     const auto start = this->block_starts[index];

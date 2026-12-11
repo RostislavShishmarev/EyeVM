@@ -21,8 +21,17 @@ void kStack(const EyeVM& vm, const std::initializer_list<std::int64_t> expected)
 void kError(const BytecodeBuilder& builder, const ErrorCode code, const std::uint32_t pc,
             const VmLimits limits = {})
 {
-    EyeVM vm(builder.program, limits);
-    CHECK(vm.run().code == code);
+    auto program = builder.program;
+    if (code != ErrorCode::RunBadPc && code != ErrorCode::RunBadOpcode &&
+        code != ErrorCode::LoadBadEntry && code != ErrorCode::LoadBadFunc) {
+        program.code.push_back(static_cast<std::uint8_t>(Opcode::Halt));
+    }
+    EyeVM vm(std::move(program), limits);
+    const auto actual = vm.run().code;
+    if (actual != code) {
+        std::cerr << "pc=" << pc << " expected " << kErrorName(code) << ", got " << formatError(vm.lastError()) << '\n';
+    }
+    CHECK(actual == code);
     CHECK(vm.lastError().code == code);
     if (vm.lastError().pc != pc) {
         std::cerr << "pc=" << vm.lastError().pc << " expected=" << pc << ' ' << vm.lastError().message
@@ -155,6 +164,7 @@ void kTestArithmetic()
     builder.kImm(9);
     const auto pc = builder.kPc();
     builder.kOp(Opcode::Mul);
+    builder.kOp(Opcode::Halt);
     EyeVM underflow(std::move(builder.program));
     CHECK(underflow.run().code == ErrorCode::RunStackUnderflow);
     CHECK(underflow.lastError().pc == pc);
@@ -218,6 +228,7 @@ void kTestGlobalsAndJumps()
     invalid.program.code.clear();
     invalid.kImm(0);
     invalid.kOp(Opcode::Jnz, std::numeric_limits<std::uint32_t>::max());
+    invalid.kOp(Opcode::Halt);
     kError(invalid, ErrorCode::RunBadPc, 9);
 }
 
@@ -258,6 +269,7 @@ void kTestIo()
     kError(invalid, ErrorCode::RunBadConst, 0);
     invalid.program.code.clear();
     invalid.kOp(Opcode::ReadInt);
+    invalid.kOp(Opcode::Halt);
     std::istringstream malformed("oops");
     EyeVM bad_input(invalid.program, IoContext(malformed, output));
     CHECK(bad_input.run().code == ErrorCode::RunIoFormat);
@@ -272,10 +284,11 @@ void kTestIo()
     invalid.program.code.clear();
     invalid.kImm(17);
     invalid.kOp(Opcode::PrintInt);
+    invalid.kOp(Opcode::Halt);
     std::ostringstream failed;
     failed.setstate(std::ios::badbit);
     EyeVM bad_output(invalid.program, IoContext(empty, failed));
-    CHECK(bad_output.run().code == ErrorCode::RunIoFormat);
+    CHECK(bad_output.run().code == ErrorCode::RunIoWrite);
     CHECK(bad_output.lastError().message.contains("PRINT_INT"));
     kStack(bad_output, {17});
 }
@@ -583,6 +596,7 @@ void kTestArrayFailures()
         builder.kImm(index);
         const auto pc = builder.kPc();
         builder.kOp(Opcode::LoadElem);
+        builder.kOp(Opcode::Halt);
         builder.program.source_lines.emplace(pc, 17);
         EyeVM vm(builder.program);
         CHECK(vm.run().code == ErrorCode::RunArrayBounds);
@@ -592,7 +606,7 @@ void kTestArrayFailures()
         CHECK(vm.lastError().message.contains("out of bounds for length 2"));
         kStack(vm, {static_cast<std::int64_t>(HEAP_BASE), index});
 
-        builder.program.code.pop_back();
+        builder.program.code.resize(pc);
         builder.kImm(7);
         builder.kOp(Opcode::StoreElem);
         kError(builder, ErrorCode::RunArrayBounds, pc + 9);
@@ -630,6 +644,7 @@ void kTestArrayFailures()
         }
         const auto access_pc = stale.kPc();
         stale.kOp(opcode);
+        stale.kOp(Opcode::Halt);
         EyeVM vm(std::move(stale.program));
         CHECK(vm.run().code == ErrorCode::RunBadAddress);
         CHECK(vm.lastError().pc == access_pc);
@@ -670,7 +685,7 @@ void kTestHeapInstructions()
     invalid_free.kOp(Opcode::Add);
     const auto invalid_pc = invalid_free.kPc();
     invalid_free.kOp(Opcode::Free);
-    kError(invalid_free, ErrorCode::RunInvalidFree, invalid_pc);
+    kError(invalid_free, ErrorCode::RunBadAddress, invalid_pc);
 
     for (const auto offset : {-1, 3}) {
         auto access = prefix(3);
@@ -693,7 +708,9 @@ void kTestHeapInstructions()
     used_after_free.kOp(Opcode::LoadAt);
     kError(used_after_free, ErrorCode::RunBadAddress, pc);
 
-    kError(prefix(-1), ErrorCode::RunHeapOom, 9);
+    kError(prefix(-1), ErrorCode::RunBadAddress, 9);
+    kError(prefix(std::numeric_limits<std::int64_t>::min()), ErrorCode::RunBadAddress, 9);
+    kError(prefix(std::numeric_limits<std::int64_t>::max()), ErrorCode::RunHeapOom, 9);
     kError(prefix(3), ErrorCode::RunHeapOom, 9, {DEFAULT_STACK_WORDS, DEFAULT_CALL_DEPTH, 5});
 
     auto zero = prefix(0);

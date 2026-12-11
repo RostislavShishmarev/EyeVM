@@ -1,86 +1,28 @@
 #include "interpreter.hpp"
 #include "vm.hpp"
+#include "runtime_diagnostic.hpp"
 
 #include <algorithm>
 #include <bit>
-#include <format>
 #include <functional>
 #include <limits>
 #include <utility>
-
-namespace {
-
-template <typename UInt>
-std::expected<UInt, RuntimeError> kReadUnsigned(const std::span<const std::uint8_t> code, std::uint32_t& pc)
-{
-    // kDecode bounds the span to a representable PC, and advances the cursor
-    // only after a successful read.
-    if (sizeof(UInt) > code.size() - pc) {
-        return std::unexpected(RuntimeError{ErrorCode::RunBadPc, "truncated instruction operands"});
-    }
-    std::uint64_t bits{};
-    for (std::uint32_t index = 0; index < sizeof(UInt); ++index) {
-        bits |= std::uint64_t{code[pc + index]} << (8 * index);
-    }
-    pc += sizeof(UInt);
-    return static_cast<UInt>(bits);
-}
-
-} // namespace
-
-std::expected<Instruction, RuntimeError> kDecode(const std::span<const std::uint8_t> bytes, std::uint32_t pc)
-{
-    const auto code_size = std::min<std::uint64_t>(bytes.size(), std::numeric_limits<std::uint32_t>::max());
-    const auto code = bytes.first(static_cast<std::size_t>(code_size));
-    if (pc >= code.size()) {
-        return std::unexpected(RuntimeError{ErrorCode::RunBadPc, "PC is outside the code segment"});
-    }
-    const auto byte = code[pc++];
-    const auto& info = OPCODE_TABLE[byte];
-    if (info.mnemonic.empty()) {
-        return std::unexpected(
-            RuntimeError{ErrorCode::RunBadOpcode, std::format("unknown opcode 0x{:02x}", byte)});
-    }
-
-    Instruction instruction{static_cast<Opcode>(byte)};
-    if (info.encoding == OperandEncoding::U32 || info.encoding == OperandEncoding::U32U16) {
-        auto operand = kReadUnsigned<std::uint32_t>(code, pc);
-        if (!operand) {
-            return std::unexpected(std::move(operand.error()));
-        }
-        instruction.operand = *operand;
-    }
-    if (info.encoding == OperandEncoding::U32U16) {
-        auto argc = kReadUnsigned<std::uint16_t>(code, pc);
-        if (!argc) {
-            return std::unexpected(std::move(argc.error()));
-        }
-        instruction.argc = *argc;
-    }
-    if (info.encoding == OperandEncoding::I64) {
-        auto bits = kReadUnsigned<std::uint64_t>(code, pc);
-        if (!bits) {
-            return std::unexpected(std::move(bits.error()));
-        }
-        instruction.immediate = std::bit_cast<std::int64_t>(*bits);
-    }
-    instruction.next_pc = pc;
-    return instruction;
-}
 
 std::expected<std::int64_t, RuntimeError> EyeVM::kArrayLength(const std::uint64_t address) const
 {
     const auto words = this->heap.kBlockWords(address);
     if (!words) {
         return std::unexpected(
-            RuntimeError{words.error(), std::format("array address 0x{:016x} is not a live block", address)});
+            kRuntimeError(words.error(), "array address 0x{:016x} is not a live block", address));
     }
 
+    if (*words == 0) {
+        return std::unexpected(kRuntimeError(ErrorCode::RunArrayBounds, "array block has no length cell"));
+    }
     const auto length = this->heap.load(address, 0);
     if (!length || *length < 0 || static_cast<std::uint64_t>(*length) != *words - 1) {
         return std::unexpected(
-            RuntimeError{ErrorCode::RunArrayBounds,
-                         std::format("invalid array length for a block with {} data words", *words)});
+            kRuntimeError(ErrorCode::RunArrayBounds, "invalid array length for a block with {} data words", *words));
     }
     return *length;
 }
@@ -90,7 +32,10 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
     const auto opcode = instruction.opcode;
     const auto& info = OPCODE_TABLE[static_cast<std::uint8_t>(opcode)];
     if (auto result = this->kCheckStack(info.inputs, info.outputs); !result) {
-        result.error().message.insert(0, std::string(info.mnemonic) + ": ");
+        auto& error = result.error();
+        if (!error.message.empty()) {
+            error = kRuntimeError(error.code, "{}: {}", info.mnemonic, error.message);
+        }
         return result;
     }
 
@@ -107,7 +52,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         });
     };
     const auto io_failure = [&info](const IoError& error) {
-        return std::unexpected(RuntimeError{error.code, std::format("{}: {}", info.mnemonic, error.message)});
+        return std::unexpected(kRuntimeError(error.code, "{}: {}", info.mnemonic, error.message));
     };
 
     switch (opcode) {
@@ -123,7 +68,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
             }
         }
         return std::unexpected(
-            RuntimeError{ErrorCode::RunBadConst, std::format("constant {} is not an integer", index)});
+            kRuntimeError(ErrorCode::RunBadConst, "constant {} is not an integer", index));
     }
     case Opcode::PushImm: return this->kPush(instruction.immediate);
     case Opcode::Pop:
@@ -137,8 +82,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
     case Opcode::StoreGlobal: {
         const auto index = instruction.operand;
         if (index >= this->program.globals_init.size()) {
-            return std::unexpected(RuntimeError{ErrorCode::RunBadAddress,
-                                                std::format("global index {} is out of range", index)});
+            return std::unexpected(kRuntimeError(ErrorCode::RunBadAddress, "global index {} is out of range", index));
         }
         auto& cell = this->program.globals_init[index];
         if (opcode == Opcode::LoadGlobal) {
@@ -153,9 +97,9 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         const auto& frame = this->call_stack.back();
         const auto index = instruction.operand;
         if (index >= frame.argc + frame.nlocals) {
-            return std::unexpected(RuntimeError{ErrorCode::RunBadLocal,
-                                                std::format("local index {} is outside the {} frame slots",
-                                                            index, frame.argc + frame.nlocals)});
+            return std::unexpected(kRuntimeError(
+                ErrorCode::RunBadLocal, "local index {} is outside the {} frame slots", index,
+                frame.argc + frame.nlocals));
         }
         const auto slot = frame.base_sp + index;
         if (opcode == Opcode::LoadLocal) {
@@ -174,12 +118,12 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         const auto left = this->kTop(1);
         if (right == 0) {
             return std::unexpected(
-                RuntimeError{ErrorCode::RunDivZero, std::format("{}: divisor is zero", info.mnemonic)});
+                kRuntimeError(ErrorCode::RunDivZero, "{}: divisor is zero", info.mnemonic));
         }
         if (left == std::numeric_limits<std::int64_t>::min() && right == -1) {
             if (opcode == Opcode::Div) {
                 return std::unexpected(
-                    RuntimeError{ErrorCode::RunDivOverflow, "DIV: INT64_MIN / -1 exceeds int64 range"});
+                    kRuntimeError(ErrorCode::RunDivOverflow, "DIV: INT64_MIN / -1 exceeds int64 range"));
             }
             this->kReplace(2, 0);
             return {};
@@ -208,8 +152,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
     case Opcode::Jnz: {
         const auto target = instruction.operand;
         if (target >= this->program.code.size()) {
-            return std::unexpected(RuntimeError{ErrorCode::RunBadPc,
-                                                std::format("jump target 0x{:08x} is outside code", target)});
+            return std::unexpected(kRuntimeError(ErrorCode::RunBadPc, "jump target 0x{:08x} is outside code", target));
         }
         if (opcode == Opcode::Jmp || ((this->kTop() == 0) == (opcode == Opcode::Jz))) {
             this->pc = target;
@@ -224,21 +167,21 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         const auto size = this->kTop();
         const bool array = opcode == Opcode::NewArray;
         if (size < 0) {
-            return std::unexpected(RuntimeError{array ? ErrorCode::RunArrayBounds : ErrorCode::RunHeapOom,
-                                                std::format("{}: negative size {}", info.mnemonic, size)});
+            const auto code = array ? ErrorCode::RunArrayBounds : ErrorCode::RunBadAddress;
+            return std::unexpected(kRuntimeError(code, "{}: negative size {}", info.mnemonic, size));
         }
         // A nonnegative int64 plus one fits in uint64. Heap checks its capacity
         // before adding the service header or converting the size to a cell index.
         const auto words = static_cast<std::uint64_t>(size) + array;
         const auto address = this->heap.alloc(words);
         if (!address) {
-            return std::unexpected(RuntimeError{
-                address.error(), std::format("{}: unable to allocate {} words", info.mnemonic, words)});
+            return std::unexpected(kRuntimeError(
+                address.error(), "{}: unable to allocate {} words", info.mnemonic, words));
         }
         if (array) {
             if (const auto stored = this->heap.store(*address, 0, size); !stored) {
                 (void)this->heap.freeBlock(*address);
-                return std::unexpected(RuntimeError{stored.error(), "NEW_ARRAY: cannot store length"});
+                return std::unexpected(kRuntimeError(stored.error(), "NEW_ARRAY: cannot store length"));
             }
         }
         this->kReplace(1, std::bit_cast<std::int64_t>(*address));
@@ -248,8 +191,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         const auto address = std::bit_cast<std::uint64_t>(this->kTop());
         if (const auto freed = this->heap.freeBlock(address); !freed) {
             return std::unexpected(
-                RuntimeError{freed.error(),
-                             std::format("FREE: address 0x{:016x}: {}", address, kErrorName(freed.error()))});
+                kRuntimeError(freed.error(), "FREE: address 0x{:016x}: {}", address, kErrorName(freed.error())));
         }
         this->kConsume(1);
         return {};
@@ -276,9 +218,8 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
                 return std::unexpected(std::move(length.error()));
             }
             if (index < 0 || index >= *length) {
-                return std::unexpected(
-                    RuntimeError{ErrorCode::RunArrayBounds,
-                                 std::format("array index {} out of bounds for length {}", index, *length)});
+                return std::unexpected(kRuntimeError(
+                    ErrorCode::RunArrayBounds, "array index {} out of bounds for length {}", index, *length));
             }
             ++offset; // User offset zero is the stored array length.
         }
@@ -296,9 +237,8 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
                 return {};
             }
         }
-        return std::unexpected(RuntimeError{
-            ErrorCode::RunBadAddress,
-            std::format("{}: address 0x{:016x} or offset {} is invalid", info.mnemonic, address, index)});
+        return std::unexpected(kRuntimeError(
+            ErrorCode::RunBadAddress, "{}: address 0x{:016x} or offset {} is invalid", info.mnemonic, address, index));
     }
     case Opcode::PrintInt:
     case Opcode::PrintBool:
@@ -321,7 +261,7 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
                                    : nullptr;
             if (text == nullptr) {
                 return std::unexpected(
-                    RuntimeError{ErrorCode::RunBadConst, std::format("constant {} is not a string", index)});
+                    kRuntimeError(ErrorCode::RunBadConst, "constant {} is not a string", index));
             }
             printed = this->io.printStr(*text);
         }
@@ -347,5 +287,5 @@ std::expected<void, RuntimeError> EyeVM::kExecute(const Instruction& instruction
         return {};
     }
     }
-    return std::unexpected(RuntimeError{ErrorCode::RunBadOpcode, "invalid decoded opcode"});
+    return std::unexpected(kRuntimeError(ErrorCode::RunBadOpcode, "invalid decoded opcode"));
 }
