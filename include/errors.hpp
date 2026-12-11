@@ -30,9 +30,10 @@ enum class ErrorCode : std::uint16_t {
     RunBadArgc = 212,
     RunBadLocal = 213,
     RunBadConst = 214,
-    RunIoEof = 215,
-    RunIoFormat = 216,
-    RunInstructionLimit = 217, // Optional runtime extension.
+    RunInstructionLimit = 217,
+    RunIoEof = 300,
+    RunIoFormat = 301,
+    RunIoWrite = 302,
     CompileSyntax = 400,
     CompileType = 401,
     CompileUndefined = 402,

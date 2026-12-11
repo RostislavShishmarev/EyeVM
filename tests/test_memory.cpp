@@ -1,4 +1,5 @@
 #include "check.hpp"
+#include "heap_invariants.hpp"
 #include "memory.hpp"
 
 #include <algorithm>
@@ -62,7 +63,7 @@ void kTestSplitThreshold()
         CHECK(first == initial);
         if (extra == 4) {
             const auto never_issued = heap.freeBlock(*first + 6);
-            CHECK(!never_issued && never_issued.error() == ErrorCode::RunInvalidFree);
+            CHECK(!never_issued && never_issued.error() == ErrorCode::RunBadAddress);
             const auto residual = heap.alloc(1);
             CHECK(residual == *first + 6);
             CHECK(heap.load(*residual, 0) == 0);
@@ -91,7 +92,7 @@ void kTestErrors()
     CHECK(second == HEAP_BASE + 3);
     for (const auto address : {GLOBALS_BASE, STACK_BASE, *first + 1, *second + 3, HEAP_END, HEAP_END + 1}) {
         const auto freed = heap.freeBlock(address);
-        CHECK(!freed && freed.error() == ErrorCode::RunInvalidFree);
+        CHECK(!freed && freed.error() == ErrorCode::RunBadAddress);
         CHECK(!heap.load(address, 0));
         CHECK(!heap.store(address, 0, 7));
     }
@@ -127,7 +128,7 @@ void kTestCoalesceAndRetirement()
     const auto wide = heap.alloc(90);
     CHECK(wide == a && heap.load(*wide, 43) == 0);
     const auto inside_live = heap.freeBlock(*b);
-    CHECK(!inside_live && inside_live.error() == ErrorCode::RunInvalidFree);
+    CHECK(!inside_live && inside_live.error() == ErrorCode::RunBadAddress);
     CHECK(heap.freeBlock(*wide));
 
     const auto first = heap.alloc(40);
@@ -262,7 +263,7 @@ void kTestGrowTailAfterReshaping()
     const auto expanded = merged.alloc(90);
     CHECK(expanded && *expanded == *left);
     const auto inside = merged.freeBlock(*right);
-    CHECK(!inside && inside.error() == ErrorCode::RunInvalidFree);
+    CHECK(!inside && inside.error() == ErrorCode::RunBadAddress);
     CHECK(!merged.load(*right, 0) && !merged.store(*right, 0, 4));
     CHECK(merged.load(*expanded, 20) == 0 && merged.load(*expanded, 89) == 0);
     CHECK(merged.freeBlock(*expanded));
@@ -404,7 +405,7 @@ void kTestRandomMemory()
                 if (std::ranges::find(live, start, &Block::begin) == live.end()) {
                     const auto stale = heap.freeBlock(HEAP_BASE + start);
                     const auto error =
-                        retired.contains(start) ? ErrorCode::RunDoubleFree : ErrorCode::RunInvalidFree;
+                        retired.contains(start) ? ErrorCode::RunDoubleFree : ErrorCode::RunBadAddress;
                     CHECK_SEEDED(!stale && stale.error() == error, seed, step);
                     CHECK_SEEDED(!heap.load(HEAP_BASE + start, 0), seed, step);
                 }
@@ -419,10 +420,12 @@ void kTestRandomMemory()
                     block.expected[offset] = value;
                 }
             }
+            CHECK_SEEDED(HeapProbe::valid(heap), seed, step);
         }
         check_words(STEPS);
         while (!live.empty()) {
             release(live.size() - 1, STEPS);
+            CHECK_SEEDED(HeapProbe::valid(heap), seed, STEPS);
         }
     }
 }

@@ -1,17 +1,23 @@
 #include "allocation_fault.hpp"
 #include "bytecode_builder.hpp"
 #include "check.hpp"
+#include "eyevm_cli.hpp"
+#include "heap_invariants.hpp"
+#include "loader.hpp"
 #include "memory.hpp"
 #include "vm.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <limits>
 #include <new>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -30,6 +36,7 @@ void kTestHeapRollback()
             failed = heap.alloc(90);
         }
         CHECK(!failed && failed.error() == ErrorCode::RunHeapOom);
+        CHECK(HeapProbe::valid(heap));
         CHECK(heap.load(*first, 0) == 29);
         CHECK(!heap.freeBlock(HEAP_BASE + 4));
 
@@ -54,6 +61,7 @@ void kTestSplitRollbackAndAllocationFreeCoalesce()
         failed = heap.alloc(20);
     }
     CHECK(!failed && failed.error() == ErrorCode::RunHeapOom);
+        CHECK(HeapProbe::valid(heap));
     const auto double_free = heap.freeBlock(*original);
     CHECK(!double_free && double_free.error() == ErrorCode::RunDoubleFree);
     CHECK(heap.kBlockWords(*guard) == 0);
@@ -90,6 +98,7 @@ void kTestTailGrowthRollback()
             failed = heap.alloc(80);
         }
         CHECK(!failed && failed.error() == ErrorCode::RunHeapOom);
+        CHECK(HeapProbe::valid(heap));
         CHECK(heap.kBlockWords(*guard) == 7 && heap.load(*guard, 6) == 567);
         for (const auto address : {*spare, *left, *right}) {
             const auto twice = heap.freeBlock(address);
@@ -102,10 +111,11 @@ void kTestTailGrowthRollback()
         CHECK(heap.load(*retry, 42) == 0 && heap.load(*retry, 79) == 0);
         CHECK(heap.load(*guard, 6) == 567);
         const auto inside = heap.freeBlock(*right);
-        CHECK(!inside && inside.error() == ErrorCode::RunInvalidFree);
+        CHECK(!inside && inside.error() == ErrorCode::RunBadAddress);
         CHECK(heap.alloc(5) == spare);
         CHECK(heap.freeBlock(*retry));
         CHECK(heap.alloc(99) == left);
+        CHECK(HeapProbe::valid(heap));
     }
 }
 
@@ -194,9 +204,10 @@ void kTestStartupDiagnosticFailure()
     builder.kOp(Opcode::Nop);
     builder.program.functions[0].entry_pc = 100;
     EyeVM vm(std::move(builder.program));
-    CHECK(kRunWithFailure(vm, 0).code == ErrorCode::RunHeapOom);
-    CHECK(vm.lastError().pc == 100 && vm.lastError().code == ErrorCode::RunHeapOom);
-    CHECK(vm.run().code == ErrorCode::RunHeapOom);
+    CHECK(kRunWithFailure(vm, 0).code == ErrorCode::LoadBadEntry);
+    CHECK(vm.lastError().pc == 100 && vm.lastError().code == ErrorCode::LoadBadEntry);
+    CHECK(vm.lastError().message.empty());
+    CHECK(vm.run().code == ErrorCode::LoadBadEntry);
 }
 
 void kTestDiagnosticFailure()
@@ -216,11 +227,11 @@ void kTestDiagnosticFailure()
     for (int budget = 2; budget < 32; ++budget) {
         EyeVM vm(builder.program, VmLimits{.strict_bytecode = false});
         const auto result = kRunWithFailure(vm, budget);
-        CHECK(result.code == ErrorCode::RunBadOpcode || result.code == ErrorCode::RunHeapOom);
+        CHECK(result.code == ErrorCode::RunBadOpcode);
         CHECK(vm.lastError().code == result.code);
         CHECK(vm.lastError().pc == failing_pc && vm.lastError().line == 41);
         CHECK(vm.run().code == result.code);
-        saw_fallback |= result.code == ErrorCode::RunHeapOom;
+        saw_fallback |= vm.lastError().message.empty();
         saw_original_without_name |=
             result.code == ErrorCode::RunBadOpcode && vm.lastError().function.empty();
         CHECK(vm.lastError().function.empty() || vm.lastError().function == name);
@@ -241,12 +252,12 @@ void kTestAllocationFailuresOnRuntimeErrors()
         {Opcode::PushConst, {}, ErrorCode::RunBadConst, 1},
         {Opcode::Div, {7, 0}, ErrorCode::RunDivZero},
         {Opcode::Div, {MIN, -1}, ErrorCode::RunDivOverflow},
-        {Opcode::Free, {10}, ErrorCode::RunInvalidFree},
+        {Opcode::Free, {10}, ErrorCode::RunBadAddress},
         {Opcode::LoadAt, {10, 0}, ErrorCode::RunBadAddress},
         {Opcode::PrintStr, {}, ErrorCode::RunBadConst, 1},
         {Opcode::LoadGlobal, {}, ErrorCode::RunBadAddress, 7},
         {Opcode::LoadLocal, {}, ErrorCode::RunBadLocal, 7},
-        {Opcode::Alloc, {-1}, ErrorCode::RunHeapOom},
+        {Opcode::Alloc, {-1}, ErrorCode::RunBadAddress},
         {Opcode::Add, {1}, ErrorCode::RunStackUnderflow},
         {Opcode::ReadInt, {}, ErrorCode::RunIoEof},
         {Opcode::Jmp, {}, ErrorCode::RunBadPc, 99},
@@ -276,10 +287,9 @@ void kTestAllocationFailuresOnRuntimeErrors()
             EyeVM vm(builder.program, IoContext(input, output), VmLimits{.strict_bytecode = false});
             const auto code = kRunWithFailure(vm, budget).code;
             CHECK(vm.run().code == code && vm.lastError().code == code);
-            if (code == test.error && !vm.lastError().message.empty()) {
-                complete = true;
-            } else if (code == ErrorCode::RunHeapOom) {
-                fallback = true;
+            if (code == test.error) {
+                complete |= !vm.lastError().message.empty();
+                fallback |= vm.lastError().message.empty();
             } else {
                 CHECK(code == ErrorCode::RunStackOverflow || code == ErrorCode::RunCallStackOverflow);
                 continue;
@@ -317,11 +327,11 @@ void kTestAllocationFailureFormattingArrayBounds()
             continue;
         }
 
-        CHECK(code == ErrorCode::RunHeapOom || code == ErrorCode::RunArrayBounds);
+        CHECK(code == ErrorCode::RunArrayBounds);
         CHECK(vm.stackView().size() == 2 && vm.stackView().back() == 2);
         CHECK(vm.stackView().front() == static_cast<std::int64_t>(HEAP_BASE));
-        saw_fallback |= code == ErrorCode::RunHeapOom;
-        saw_bounds_error |= code == ErrorCode::RunArrayBounds;
+        saw_fallback |= vm.lastError().message.empty();
+        saw_bounds_error |= !vm.lastError().message.empty();
         if (saw_bounds_error) {
             break;
         }
@@ -339,11 +349,11 @@ void kTestAllocationFailuresOnControlErrors()
             EyeVM vm(program, limits);
             const auto code = kRunWithFailure(vm, budget).code;
             CHECK(vm.run().code == code && vm.lastError().code == code);
-            if (code == expected || (code == ErrorCode::RunHeapOom && vm.lastError().pc == pc)) {
+            if (code == expected) {
                 CHECK(vm.lastError().pc == pc);
                 CHECK(std::ranges::equal(vm.stackView(), stack));
-                saw_fallback |= code == ErrorCode::RunHeapOom;
-                saw_expected |= code == expected;
+                saw_fallback |= vm.lastError().message.empty();
+                saw_expected |= !vm.lastError().message.empty();
                 if (saw_expected) {
                     break;
                 }
@@ -371,11 +381,11 @@ void kTestAllocationFailuresOnControlErrors()
     BytecodeBuilder returning;
     returning.kFunction();
     returning.kOp(Opcode::Call, 1, 0);
+    const auto boundary = returning.kPc();
     returning.kFunction("child");
     returning.kImm(9);
-    const auto ret_pc = returning.kPc();
     returning.kOp(Opcode::Ret);
-    exercise(returning.program, ErrorCode::RunBadPc, ret_pc, {9});
+    exercise(returning.program, ErrorCode::RunBadPc, boundary, {});
 
     BytecodeBuilder limited;
     limited.kFunction();
@@ -384,10 +394,99 @@ void kTestAllocationFailuresOnControlErrors()
     exercise(limited.program, ErrorCode::RunInstructionLimit, 1, {}, VmLimits{.max_instructions = 1});
 }
 
+void kTestLoaderAllocationFailures(const std::filesystem::path& file)
+{
+    const auto size = std::filesystem::file_size(file);
+    std::vector<std::byte> bytes(static_cast<std::size_t>(size));
+    std::ifstream input(file, std::ios::binary);
+    CHECK(input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
+
+    const auto exercise = [](const auto& load) {
+        int failures = 0;
+        for (int budget = 0; budget < 64; ++budget) {
+            const auto result = [&] {
+                const AllocationFailure fault(budget);
+                return load();
+            }();
+            if (result) {
+                CHECK(failures > 1);
+                return;
+            }
+            CHECK(result.error().out_of_memory);
+            CHECK(result.error().message.empty() && result.error().context.empty());
+            ++failures;
+        }
+        CHECK(false);
+    };
+    exercise([&] { return loader::load(file); });
+    exercise([&] { return loader::loadFromMemory(bytes); });
+}
+
+int kTestCliOom(char** argv, const bool during_load)
+{
+    int allocations = 0;
+    if (during_load) {
+        for (; allocations < 32; ++allocations) {
+            try {
+                const AllocationFailure fault(allocations);
+                const std::filesystem::path file(argv[2]);
+                CHECK(!file.empty());
+                break;
+            } catch (const std::bad_alloc&) {
+            }
+        }
+        CHECK(allocations > 0 && allocations < 32);
+    }
+
+    char command[] = "run";
+    char* args[] = {argv[0], command, argv[2]};
+    const AllocationFailure fault(allocations);
+    return eyevm_cli::run(3, args);
+}
+
+class FlushFailureBuffer : public std::stringbuf {
+  public:
+    unsigned calls{};
+
+  private:
+    int sync() override
+    {
+        ++this->calls;
+        return -1;
+    }
+};
+
+int kTestCliFlush(char** argv)
+{
+    FlushFailureBuffer output;
+    auto* const previous = std::cout.rdbuf(&output);
+    char command[] = "run";
+    char* args[] = {argv[0], command, argv[2]};
+    const auto result = eyevm_cli::run(3, args);
+    std::cout.rdbuf(previous);
+    CHECK(output.str() == "42");
+    CHECK(output.calls == 1);
+    return result;
+}
+
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
+    if (argc == 3) {
+        const std::string_view mode = argv[1];
+        if (mode == "--loader-oom") {
+            kTestLoaderAllocationFailures(argv[2]);
+            return 0;
+        }
+        if (mode == "--cli-oom" || mode == "--cli-load-oom") {
+            return kTestCliOom(argv, mode == "--cli-load-oom");
+        }
+        if (mode == "--cli-flush") {
+            return kTestCliFlush(argv);
+        }
+    }
+    CHECK(argc == 1);
     kTestHeapRollback();
     kTestTailGrowthRollback();
     kTestSplitRollbackAndAllocationFreeCoalesce();

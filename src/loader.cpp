@@ -1,6 +1,6 @@
 #include "loader.hpp"
 
-#include "opcodes.hpp"
+#include "program_validation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,7 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
-#include <numeric>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -43,8 +43,6 @@ constexpr std::uint32_t MAX_CODE_SIZE = 128u * 1024u * 1024u;
 constexpr std::uint32_t MAX_GLOBAL_COUNT = 1'000'000;
 constexpr std::uint32_t MAX_FUNC_COUNT = 65'536;
 constexpr std::uint32_t MAX_STRING_LEN = 1u * 1024u * 1024u;
-constexpr std::uint16_t MAX_ARGC = 6'700;
-constexpr std::uint16_t MAX_NLOCALS = 6'700;
 constexpr std::uint64_t MAX_FILE_SIZE = 512ull * 1024ull * 1024ull;
 
 constexpr std::uint8_t CONST_TAG_INT64 = 0x01;
@@ -139,163 +137,23 @@ template <std::integral T>
     return readLe<T>(bytes.subspan(offset, sizeof(T)).first<sizeof(T)>());
 }
 
-[[nodiscard]] std::uint32_t readU32(std::span<const std::uint8_t> bytes) noexcept {
-    return readLe<std::uint32_t>(std::as_bytes(bytes).first<sizeof(std::uint32_t)>());
-}
-
-[[nodiscard]] std::string hexPc(std::uint32_t pc) {
-    char text[16];
-    std::snprintf(text, sizeof text, "0x%08X", static_cast<unsigned>(pc));
-    return text;
-}
-
-[[nodiscard]] std::string_view constantStringView(const Constant& c) noexcept {
-    if (const auto* s = std::get_if<std::string>(&c)) {
-        return *s;
-    }
-    return {};
-}
-
-[[nodiscard]] std::uint32_t operandSize(OperandEncoding encoding) noexcept {
-    switch (encoding) {
-        case OperandEncoding::None:
-            return 0;
-        case OperandEncoding::U32:
-            return 4;
-        case OperandEncoding::I64:
-            return 8;
-        case OperandEncoding::U32U16:
-            return 6;
-    }
-    return 0;
+[[nodiscard]] std::unexpected<LoadError> memoryFailure() noexcept {
+    return std::unexpected(LoadError{ErrorCode::LoadBadSection, {}, {}, true});
 }
 
 [[nodiscard]] std::string functionLabel(const LoadedProgram& program, std::uint32_t id) {
-    const auto name_idx = program.functions[id].name_const;
-    std::string_view name = "<invalid>";
-    if (name_idx < program.constants.size()) {
-        name = constantStringView(program.constants[name_idx]);
+    if (id >= program.functions.size()) {
+        return "code";
     }
+    const auto name = bytecode::functionName(program.constants, program.functions[id]);
     return "function #" + std::to_string(id) + " (" + std::string(name) + ")";
-}
-
-[[nodiscard]] std::optional<LoadError> codeError(std::string message, std::string context) {
-    return LoadError{ErrorCode::LoadBadSection, std::move(message), std::move(context)};
-}
-
-[[nodiscard]] std::optional<LoadError> validateCode(const LoadedProgram& program) {
-    if (program.functions.empty()) {
-        return codeError("code segment has no functions", "code");
-    }
-
-    const std::span<const std::uint8_t> code(program.code);
-    const auto code_size = static_cast<std::uint32_t>(code.size());
-    const std::size_t func_count = program.functions.size();
-
-    std::vector<std::uint32_t> order(func_count);
-    std::iota(order.begin(), order.end(), 0u);
-    std::sort(order.begin(), order.end(), [&](std::uint32_t a, std::uint32_t b) {
-        return program.functions[a].entry_pc < program.functions[b].entry_pc;
-    });
-
-    if (program.functions[order.front()].entry_pc != 0) {
-        return codeError("code segment starts at pc 0, but the first function begins at " +
-                             hexPc(program.functions[order.front()].entry_pc) +
-                             ": function bodies must start at pc 0 and follow one another without gaps",
-                         "code");
-    }
-
-    std::vector<bool> is_instruction_start(code_size, false);
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
-
-    for (std::size_t k = 0; k < order.size(); ++k) {
-        const std::uint32_t id = order[k];
-        const std::uint32_t begin = program.functions[id].entry_pc;
-        const bool is_last = (k + 1 == order.size());
-        const std::uint32_t end = is_last ? code_size : program.functions[order[k + 1]].entry_pc;
-        const std::string label = functionLabel(program, id);
-
-        if (end == begin) {
-            return codeError("two functions start at the same pc " + hexPc(begin) + " (" +
-                                 functionLabel(program, order[k + 1]) + ")",
-                             label);
-        }
-
-        jumps.clear();
-        Opcode last = Opcode::Nop;
-        std::uint32_t pc = begin;
-        while (pc < end) {
-            const std::uint8_t raw_op = code[pc];
-            const OpcodeInfo& info = OPCODE_TABLE[raw_op];
-            if (info.mnemonic.empty()) {
-                return codeError("unknown opcode 0x" + hexPc(raw_op).substr(8) + " at pc " + hexPc(pc),
-                                 label);
-            }
-            const std::uint32_t op_bytes = operandSize(info.encoding);
-            const std::uint32_t size = 1u + op_bytes;
-            if (size > end - pc) {
-                return codeError(std::string(info.mnemonic) + " at pc " + hexPc(pc) + " needs " +
-                                     std::to_string(size) + " bytes, but the function ends after " +
-                                     std::to_string(end - pc),
-                                 label);
-            }
-            is_instruction_start[pc] = true;
-
-            const auto op = static_cast<Opcode>(raw_op);
-            const auto operands = code.subspan(pc + 1, op_bytes);
-            if (op == Opcode::LoadGlobal || op == Opcode::StoreGlobal) {
-                const std::uint32_t gidx = readU32(operands);
-                if (gidx >= program.globals_init.size()) {
-                    return codeError(std::string(info.mnemonic) + " at pc " + hexPc(pc) +
-                                         ": global index " + std::to_string(gidx) +
-                                         " is out of range (" +
-                                         std::to_string(program.globals_init.size()) + " globals)",
-                                     label);
-                }
-            } else if (op == Opcode::Call) {
-                const std::uint32_t fid = readU32(operands);
-                if (fid >= func_count) {
-                    return codeError("CALL at pc " + hexPc(pc) + ": func_id " + std::to_string(fid) +
-                                         " is out of range (" + std::to_string(func_count) +
-                                         " functions)",
-                                     label);
-                }
-            } else if (op == Opcode::Jmp || op == Opcode::Jz || op == Opcode::Jnz) {
-                jumps.emplace_back(pc, readU32(operands));
-            }
-
-            last = op;
-            pc += size;
-        }
-
-        if (last != Opcode::Ret && last != Opcode::Halt && last != Opcode::Jmp) {
-            return codeError("the last instruction must be RET, HALT or JMP, otherwise execution would fall "
-                             "through into the next function",
-                             label);
-        }
-
-        for (const auto& [jump_pc, target] : jumps) {
-            if (target < begin || target >= end) {
-                return codeError("jump at pc " + hexPc(jump_pc) + " leaves the function: target " +
-                                     hexPc(target) + " is outside [" + hexPc(begin) + ", " +
-                                     hexPc(end) + ")",
-                                 label);
-            }
-            if (!is_instruction_start[target]) {
-                return codeError("jump at pc " + hexPc(jump_pc) + ": target " + hexPc(target) +
-                                     " is not the start of an instruction",
-                                 label);
-            }
-        }
-    }
-    return std::nullopt;
 }
 
 }  // namespace
 
 namespace loader {
 
-std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte> bytes) {
+std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte> bytes) try {
     if (bytes.size() > MAX_FILE_SIZE) {
         return fail(ErrorCode::LoadBadSection,
                     "file is too large: " + std::to_string(bytes.size()) + " bytes (limit " +
@@ -455,38 +313,20 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
         if (!entry_pc || !argc || !nlocals || !name_const) {
             return fail(ErrorCode::LoadBadFunc, "function table runs past the end of file", context);
         }
-        if (*entry_pc >= header.code_size) {
+        const FunctionMeta function{*entry_pc, *argc, *nlocals, *name_const};
+        switch (bytecode::functionIssue(constants, function, header.code_size)) {
+        case bytecode::FunctionIssue::EntryPc:
             return fail(ErrorCode::LoadBadFunc,
-                        "entry_pc " + std::to_string(*entry_pc) +
-                            " is outside the code segment (size " +
-                            std::to_string(header.code_size) + ")",
-                        context);
+                        "entry_pc " + std::to_string(*entry_pc) + " is outside the code segment", context);
+        case bytecode::FunctionIssue::Argc:
+            return fail(ErrorCode::LoadBadFunc, "argc exceeds the limit " + std::to_string(MAX_ARGUMENTS), context);
+        case bytecode::FunctionIssue::Locals:
+            return fail(ErrorCode::LoadBadFunc, "nlocals exceeds the limit " + std::to_string(MAX_LOCALS), context);
+        case bytecode::FunctionIssue::Name:
+            return fail(ErrorCode::LoadBadFunc, "name_const must reference a nonempty string constant", context);
+        case bytecode::FunctionIssue::None: break;
         }
-        if (*argc > MAX_ARGC) {
-            return fail(ErrorCode::LoadBadFunc,
-                        "argc " + std::to_string(*argc) + " exceeds the limit " +
-                            std::to_string(MAX_ARGC),
-                        context);
-        }
-        if (*nlocals > MAX_NLOCALS) {
-            return fail(ErrorCode::LoadBadFunc,
-                        "nlocals " + std::to_string(*nlocals) + " exceeds the limit " +
-                            std::to_string(MAX_NLOCALS),
-                        context);
-        }
-        if (*name_const >= constants.size()) {
-            return fail(ErrorCode::LoadBadFunc,
-                        "name_const " + std::to_string(*name_const) +
-                            " is not a valid constant index",
-                        context);
-        }
-        if (!std::holds_alternative<std::string>(constants[*name_const])) {
-            return fail(ErrorCode::LoadBadFunc,
-                        "name_const " + std::to_string(*name_const) +
-                            " is not a string constant",
-                        context);
-        }
-        functions.push_back(FunctionMeta{*entry_pc, *argc, *nlocals, *name_const});
+        functions.push_back(function);
     }
 
     const auto code_bytes = reader.take(header.code_size);
@@ -514,6 +354,11 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
                     "function #" + std::to_string(header.entry_func));
     }
 
+    if (bytecode::functionName(constants, functions[header.entry_func]) != bytecode::ENTRY_NAME) {
+        return fail(ErrorCode::LoadBadEntry, "the entry function must be named main",
+                    "function #" + std::to_string(header.entry_func));
+    }
+
     LoadedProgram program;
     program.code = std::move(code);
     program.constants = std::move(constants);
@@ -521,13 +366,20 @@ std::expected<LoadedProgram, LoadError> loadFromMemory(std::span<const std::byte
     program.globals_init = std::move(globals);
     program.entry_func = header.entry_func;
 
-    if (auto error = validateCode(program)) {
-        return std::unexpected(std::move(*error));
+    if (auto layout = bytecode::validateCode(program, bytecode::Validation::Structure); !layout) {
+        const auto& failure = layout.error();
+        const auto detail = failure.error.message.empty() ? kErrorName(failure.error.code)
+                                                        : std::string_view(failure.error.message);
+        return fail(ErrorCode::LoadBadSection,
+                    "at pc " + hex32(failure.pc) + ": " + std::string(detail),
+                    functionLabel(program, failure.func_id));
     }
     return program;
+} catch (const std::bad_alloc&) {
+    return memoryFailure();
 }
 
-std::expected<LoadedProgram, LoadError> load(const std::filesystem::path& file) {
+std::expected<LoadedProgram, LoadError> load(const std::filesystem::path& file) try {
     const std::string name = file.string();
 
     std::error_code ec;
@@ -557,13 +409,18 @@ std::expected<LoadedProgram, LoadError> load(const std::filesystem::path& file) 
     }
 
     auto program = loadFromMemory(buffer);
-    if (!program) {
+    if (!program && !program.error().out_of_memory) {
         program.error().context = name + ": " + program.error().context;
     }
     return program;
+} catch (const std::bad_alloc&) {
+    return memoryFailure();
 }
 
 std::string formatLoadError(const LoadError& error) {
+    if (error.out_of_memory) {
+        return std::string(LOAD_OUT_OF_MEMORY_MESSAGE);
+    }
     const auto code_num = static_cast<std::uint16_t>(error.code);
     std::string text = "EyeVM load error: " + std::string(kErrorName(error.code)) + " (" +
                        std::to_string(code_num) + ")\n";

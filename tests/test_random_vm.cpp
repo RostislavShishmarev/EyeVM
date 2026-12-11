@@ -403,6 +403,7 @@ void kTestRandomHeapInstructions()
 
         const auto pc = builder.kPc();
         builder.kOp(terminal);
+        builder.kOp(Opcode::Halt);
         EyeVM vm(std::move(builder.program),
                  VmLimits{.stack_words = 256, .heap_words = 2048, .max_instructions = 512});
         CHECK_SEEDED(vm.run().code == result, SEED, iteration);

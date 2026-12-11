@@ -28,13 +28,13 @@ struct ExitStatus {
 
 inline constexpr std::uint64_t DEFAULT_STACK_WORDS = 1'048'576;
 inline constexpr std::uint32_t DEFAULT_CALL_DEPTH = 1024;
-inline constexpr std::uint16_t MAX_ARGUMENTS = 6700;
 
 struct VmLimits {
     std::uint64_t stack_words{DEFAULT_STACK_WORDS};
     std::uint32_t call_depth{DEFAULT_CALL_DEPTH};
     std::uint64_t heap_words{DEFAULT_HEAP_WORDS};
     std::uint64_t max_instructions{};
+    // Disable the whole-program pass only for callers that supply valid function layout.
     bool strict_bytecode{true};
 };
 
@@ -56,16 +56,8 @@ class EyeVM {
   private:
     enum class Status { Ready, Running, Halted, Failed };
 
-    struct ValidationError {
-        std::uint32_t pc;
-        std::uint32_t func_id;
-        RuntimeError error;
-    };
-
     std::expected<void, RuntimeError> kCheckEntry();
-    std::expected<void, ValidationError> kValidateCode();
-    std::expected<void, RuntimeError> kValidateOperands(const Instruction& instruction,
-                                                        std::uint32_t func_id) const;
+    bool kValidateCode();
     bool kIsInstructionInFunction(std::uint32_t pc, std::uint32_t func_id) const noexcept;
     std::expected<void, RuntimeError> kEnterFrame(std::uint32_t func_id, std::uint16_t argc);
     std::expected<void, RuntimeError> kCall(std::uint32_t func_id, std::uint16_t argc);

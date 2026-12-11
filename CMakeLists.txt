@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(CTest)
 
 option(EYEVM_BUILD_TESTS "Build the tests" ON)
+option(EYEVM_BUILD_VM "Build the interpreter" ON)
 option(EYEVM_SANITIZE "Build with AddressSanitizer + UndefinedBehaviorSanitizer" OFF)
 option(BUILD_BENCHMARKS "Build EyeVM benchmarks" OFF)
 
@@ -33,8 +34,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/errors.cpp")
 endif()
 
 # --- Загрузчик ---
+add_library(eyevm_bytecode STATIC src/program_validation.cpp)
+target_link_libraries(eyevm_bytecode PUBLIC eyevm_options)
+
 add_library(eyevm_loader STATIC src/loader.cpp)
-target_link_libraries(eyevm_loader PUBLIC eyevm_options)
+target_link_libraries(eyevm_loader PUBLIC eyevm_options PRIVATE eyevm_bytecode)
 if(TARGET eyevm_errors)
     target_link_libraries(eyevm_loader PUBLIC eyevm_errors)
 endif()
@@ -48,9 +52,9 @@ foreach(name interpreter io memory validation vm)
 endforeach()
 
 set(EYEVM_HAS_VM OFF)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vm.cpp")
+if(EYEVM_BUILD_VM AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/vm.cpp")
     add_library(eyevm_runtime STATIC ${EYEVM_RUNTIME_SOURCES})
-    target_link_libraries(eyevm_runtime PUBLIC eyevm_loader)
+    target_link_libraries(eyevm_runtime PUBLIC eyevm_errors PRIVATE eyevm_bytecode)
     set(EYEVM_HAS_VM ON)
 endif()
 
@@ -82,11 +86,6 @@ if(EYEVM_BUILD_TESTS AND BUILD_TESTING)
         endif()
         add_test(NAME loader_tests COMMAND loader_tests)
 
-        if(TARGET eyevm AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh")
-            add_test(NAME eyevm_cli
-                     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh"
-                             $<TARGET_FILE:eyevm> $<TARGET_FILE:loader_tests>)
-        endif()
     endif()
 
     if(EYEVM_HAS_VM)
@@ -102,7 +101,10 @@ if(EYEVM_BUILD_TESTS AND BUILD_TESTING)
 
         eyevm_add_test(allocation)
         if(TARGET test_allocation AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/allocation_fault.cpp")
-            target_sources(test_allocation PRIVATE tests/allocation_fault.cpp)
+            target_sources(test_allocation PRIVATE tests/allocation_fault.cpp tools/eyevm.cpp)
+            target_include_directories(test_allocation PRIVATE tools)
+            target_compile_definitions(test_allocation PRIVATE EYEVM_HAS_VM EYEVM_NO_CLI_ENTRY)
+            target_link_libraries(test_allocation PRIVATE eyevm_loader)
         endif()
         eyevm_add_test(bytecode)
         eyevm_add_test(control)
@@ -111,6 +113,15 @@ if(EYEVM_BUILD_TESTS AND BUILD_TESTING)
         eyevm_add_test(memory)
         eyevm_add_test(random_vm)
         eyevm_add_test(vm)
+    endif()
+    if(TARGET eyevm AND TARGET loader_tests AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh")
+        set(EYEVM_CLI_FAULT_TEST "")
+        if(TARGET test_allocation)
+            set(EYEVM_CLI_FAULT_TEST $<TARGET_FILE:test_allocation>)
+        endif()
+        add_test(NAME eyevm_cli
+                 COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_tests.sh"
+                         $<TARGET_FILE:eyevm> $<TARGET_FILE:loader_tests> ${EYEVM_HAS_VM} ${EYEVM_CLI_FAULT_TEST})
     endif()
 endif()
 
