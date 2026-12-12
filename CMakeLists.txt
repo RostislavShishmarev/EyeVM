@@ -16,6 +16,7 @@ option(BUILD_BENCHMARKS "Build EyeVM benchmarks" OFF)
 
 # Общие флаги и include-каталог для всех целей проекта
 add_library(eyevm_options INTERFACE)
+target_compile_features(eyevm_options INTERFACE cxx_std_23)
 target_include_directories(eyevm_options INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 if(MSVC)
     target_compile_options(eyevm_options INTERFACE /W4 /WX)
