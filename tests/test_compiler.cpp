@@ -5,6 +5,7 @@
 #include "codegen.hpp"
 #include "compiler.hpp"
 #include "emit.hpp"
+#include "errors.hpp"
 #include "lexer.hpp"
 #include "limits.hpp"
 #include "opcodes.hpp"
@@ -38,8 +39,39 @@ void check(bool cond, const char* expr, int line) {
 
 #define CHECK(cond) check(static_cast<bool>(cond), #cond, __LINE__)
 
-using namespace eyevm;
 using namespace eyevm::compiler;
+
+constexpr const OpcodeInfo& opcodeInfo(Opcode op) noexcept {
+    return OPCODE_TABLE[static_cast<std::uint8_t>(op)];
+}
+
+constexpr bool isKnownOpcode(std::uint8_t byte) noexcept {
+    return !OPCODE_TABLE[byte].mnemonic.empty();
+}
+
+constexpr int operandCount(OperandEncoding enc) noexcept {
+    switch (enc) {
+        case OperandEncoding::None:   return 0;
+        case OperandEncoding::U32:
+        case OperandEncoding::I64:    return 1;
+        case OperandEncoding::U32U16: return 2;
+    }
+    return 0;
+}
+
+constexpr std::size_t operandSize(OperandEncoding enc) noexcept {
+    switch (enc) {
+        case OperandEncoding::None:   return 0;
+        case OperandEncoding::U32:    return 4;
+        case OperandEncoding::I64:    return 8;
+        case OperandEncoding::U32U16: return 6;
+    }
+    return 0;
+}
+
+constexpr std::size_t instructionSize(Opcode op) noexcept {
+    return 1 + operandSize(opcodeInfo(op).encoding);
+}
 
 std::expected<LoadedProgram, CompileError> compileString(const std::string& src) {
     Lexer lexer(src, "<test>");
@@ -90,18 +122,22 @@ void expectOk(const std::string& src, const char* label) {
         return;
     }
     ++checks_failed;
-    std::cerr << "FAIL: '" << label << "' must compile, got "
-              << kErrorName(result.error().code) << ": " << result.error().message << "\n";
+    // kErrorName не определена без src/errors.cpp; оставляем числовой код ошибки.
+    std::cerr << "FAIL: '" << label << "' must compile, got code "
+              << static_cast<unsigned>(result.error().code) /* << ": " << ::kErrorName(result.error().code) */
+              << ": " << result.error().message << "\n";
 }
 
-void expectError(const std::string& src, ErrorCode expected, const char* label) {
+void expectError(const std::string& src, ::ErrorCode expected, const char* label) {
     auto result = compileString(src);
     ++checks_run;
     if (!result && result.error().code == expected) {
         return;
     }
     ++checks_failed;
-    std::cerr << "FAIL: '" << label << "' must fail with " << kErrorName(expected) << "\n";
+    // kErrorName не определена без src/errors.cpp; оставляем числовой код ошибки.
+    std::cerr << "FAIL: '" << label << "' must fail with code "
+              << static_cast<unsigned>(expected) /* << " (" << ::kErrorName(expected) << ")" */ << "\n";
 }
 
 std::size_t semanticErrorCount(const std::string& src, bool keep_going) {
@@ -123,7 +159,7 @@ std::size_t semanticErrorCount(const std::string& src, bool keep_going) {
 
 void testOpcodeTable() {
     CHECK(opcodeInfo(Opcode::Call).mnemonic == "CALL");
-    CHECK(opcodeInfo(Opcode::Call).operand_count == 2);
+    CHECK(operandCount(opcodeInfo(Opcode::Call).encoding) == 2);
     CHECK(instructionSize(Opcode::Call) == 7);
     CHECK(instructionSize(Opcode::PushImm) == 9);
     CHECK(instructionSize(Opcode::Jz) == 5);
@@ -144,7 +180,7 @@ void testLexer() {
     auto failed = bad.tokenize();
     CHECK(!failed.has_value());
     if (!failed) {
-        CHECK(failed.error().code == ErrorCode::CompileSyntax);
+        CHECK(failed.error().code == ::ErrorCode::CompileSyntax);
     }
     Lexer comment("/* no end", "<t>");
     CHECK(!comment.tokenize().has_value());
@@ -323,36 +359,35 @@ func main(): int {
 )EYE", "spec 7.5 program");
 }
 
-
 void testErrors() {
-    expectError("func main(): int { return x; }", ErrorCode::CompileUndefined, "undefined");
-    expectError("func main(): int { int a = true; return 0; }", ErrorCode::CompileType, "bool->int");
-    expectError("func foo(): int { return 0; }", ErrorCode::CompileBadMain, "no main");
-    expectError("func main(): int { return 0 }", ErrorCode::CompileSyntax, "no semicolon");
+    expectError("func main(): int { return x; }", ::ErrorCode::CompileUndefined, "undefined");
+    expectError("func main(): int { int a = true; return 0; }", ::ErrorCode::CompileType, "bool->int");
+    expectError("func foo(): int { return 0; }", ::ErrorCode::CompileBadMain, "no main");
+    expectError("func main(): int { return 0 }", ::ErrorCode::CompileSyntax, "no semicolon");
     expectError("const int N = 5; func main(): int { N = 6; return 0; }",
-                ErrorCode::CompileType, "assign const");
+                ::ErrorCode::CompileType, "assign const");
     expectError("func f(int a): int { return a; } func main(): int { return f(1, 2); }",
-                ErrorCode::CompileType, "argc mismatch");
-    expectError("func main(): int { return 1 / 0; }", ErrorCode::CompileType, "const div zero");
-    expectError("func main(): int { char c = 65; return 0; }", ErrorCode::CompileType, "int->char");
-    expectError("func main(): bool { return 0; }", ErrorCode::CompileBadMain, "main returns bool");
-    expectError("func main(int a): int { return 0; }", ErrorCode::CompileBadMain, "main with args");
+                ::ErrorCode::CompileType, "argc mismatch");
+    expectError("func main(): int { return 1 / 0; }", ::ErrorCode::CompileType, "const div zero");
+    expectError("func main(): int { char c = 65; return 0; }", ::ErrorCode::CompileType, "int->char");
+    expectError("func main(): bool { return 0; }", ::ErrorCode::CompileBadMain, "main returns bool");
+    expectError("func main(int a): int { return 0; }", ::ErrorCode::CompileBadMain, "main with args");
     expectError("func main(): int { int n = 3; array<int, n> a; return 0; }",
-                ErrorCode::CompileType, "non-const length");
+                ::ErrorCode::CompileType, "non-const length");
     expectError("object P { int x; } func main(): int { P p; return 0; }",
-                ErrorCode::CompileSyntax, "object without init");
+                ::ErrorCode::CompileSyntax, "object without init");
     expectError("object P { int x; int y; } func main(): int { P p = {1}; return 0; }",
-                ErrorCode::CompileType, "field count");
+                ::ErrorCode::CompileType, "field count");
     expectError("func main(): int { int h = 1; free(h); return 0; }",
-                ErrorCode::CompileType, "free of int");
+                ::ErrorCode::CompileType, "free of int");
     expectError("object P { int x; } func main(): int { P p = {1}; return p.z; }",
-                ErrorCode::CompileUndefined, "unknown field");
+                ::ErrorCode::CompileUndefined, "unknown field");
     expectError(R"EYE(func main(): int { string s = "x"; return 0; })EYE",
-                ErrorCode::CompileType, "non-const string");
+                ::ErrorCode::CompileType, "non-const string");
     expectError("array<int, 3> g; func main(): int { return 0; }",
-                ErrorCode::CompileType, "global array");
+                ::ErrorCode::CompileType, "global array");
     expectError("func main(): int { if (1) { return 1; } return 0; }",
-                ErrorCode::CompileType, "int condition");
+                ::ErrorCode::CompileType, "int condition");
     expectOk("func main(): int { char c = 'A'; return c; }", "char->int");
     expectOk("func main(): int { array<int, (2 + 3)> a; return 0; }", "paren length");
     expectOk("func f(): void { } func main(): int { f(); return 0; }", "implicit void return");
@@ -415,7 +450,7 @@ void testCompileFile() {
     auto missing = compileFile(dir / "no_such.eye", out, opts);
     CHECK(!missing.has_value());
     if (!missing) {
-        CHECK(missing.error().code == ErrorCode::Usage);
+        CHECK(missing.error().code == ::ErrorCode::Usage);
     }
     std::filesystem::remove_all(dir);
 }

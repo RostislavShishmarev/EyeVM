@@ -23,6 +23,7 @@ void printUsage(std::ostream& os) {
 
 int main(int argc, char** argv) {
     eyevm::compiler::CompileOptions opts;
+    opts.debug_info = true;
     std::filesystem::path src;
     std::filesystem::path out;
     bool have_src = false;
@@ -85,7 +86,7 @@ int main(int argc, char** argv) {
         if (!opts.keep_going) {
             std::cerr << eyevm::compiler::formatCompileError(err);
         }
-        return err.code == eyevm::ErrorCode::Usage ? 4 : 3;
+        return err.code == ErrorCode::Usage ? 4 : 3;
     }
     return 0;
 }
