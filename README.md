@@ -1,4 +1,8 @@
-# EyeVM — ветка `compiler`
+# EyeVM — 1.0.0
+
+Версия обеих CLI (`eyevm`, `eyecc`) — 1.0.0. Версия бинарного формата `.eyeb` — 1.0 (major/minor).
+
+## Компилятор
 
 Компилятор языка **Eye** (`.eye` → `.eyeb`) и CLI-утилита `eyecc`.
 Часть проекта **EyeVM** — стековой виртуальной машины с собственным байткодом.
@@ -55,7 +59,7 @@ ctest --test-dir build --timeout 120 --output-on-failure
 
 # EyeVM
 
-**Актуальный контракт — [docs/SPECIFICATION.md](docs/SPECIFICATION.md), версия из loader с согласованными решениями архитектора от 11.12.2026.** Корневой `EyeVM_TS_v1_0.md` сохранён как историческое ТЗ.
+**Актуальный контракт — [docs/SPECIFICATION.md](docs/SPECIFICATION.md), версия из loader с согласованными решениями архитектора от 11.12.2026.**
 
 EyeVM — стековая виртуальная машина с 64-битными словами для байткода языка Eye. Здесь находится автономное ядро `eyevm_runtime`. Оно реализует 47 инструкций, декодирование и строгую валидацию байткода, кадры и рекурсию, глобальные и локальные значения, кучу с массивами и объектами, потоковый ввод-вывод и диагностику. Эта копия включает загрузчик `.eyeb`, CLI и VM. Компилятор `eyecc` подключается в общей сборке команды.
 
@@ -132,12 +136,12 @@ cmake --build build/benchmarks --target vm_bench heap_bench
 - [Памятка для команды](docs/team-integration.md) и [контракт интеграции](docs/integration-contract.md).
 - [Цикл исполнения, кадры и ISA](docs/interpreter.md), [память](docs/memory.md) и [валидация](docs/bytecode-validation.md).
 - [Решения архитектора](docs/architect-decisions-2026-12-11.md) и [итоговый отчёт](docs/final-spec-adaptation.md).
-- [Диагностика](docs/runtime-errors.md), [финальная проверка перед передачей](docs/refactoring-report.md) и [исходное ТЗ](EyeVM_TS_v1_0.md).
+- [Диагностика](docs/runtime-errors.md), [финальная проверка перед передачей](docs/refactoring-report.md) и [актуальная спецификация](docs/SPECIFICATION.md).
 
 
 # EyeVM
 
-**Актуальный контракт — [docs/SPECIFICATION.md](docs/SPECIFICATION.md), версия из loader с согласованными решениями архитектора от 11.12.2026.** Корневой `EyeVM_TS_v1_0.md` сохранён как историческое ТЗ.
+**Актуальный контракт — [docs/SPECIFICATION.md](docs/SPECIFICATION.md), версия из loader с согласованными решениями архитектора от 11.12.2026.**
 
 Стековая виртуальная машина с собственным байткодом (`.eyeb`), загрузчиком, интерпретатором и компилятором
 языка **Eye**. Язык реализации — C++23, внешних зависимостей нет.

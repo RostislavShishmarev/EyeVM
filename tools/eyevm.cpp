@@ -18,7 +18,7 @@
 #endif
 
 #ifndef EYEVM_VERSION
-#define EYEVM_VERSION "0.1.0"
+#define EYEVM_VERSION "1.0.0"
 #endif
 
 namespace {

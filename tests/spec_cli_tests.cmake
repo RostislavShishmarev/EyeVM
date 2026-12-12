@@ -1,6 +1,8 @@
 # Проверки eyecc на соответствие спеке + компиляция примеров.
 # cmake -DEYECC=<путь> -DWORK_DIR=<каталог> -DEXAMPLES_DIR=<каталог> -P spec_cli_tests.cmake
 
+cmake_minimum_required(VERSION 3.25)
+
 if(NOT DEFINED EYECC OR NOT DEFINED WORK_DIR OR NOT DEFINED EXAMPLES_DIR)
     message(FATAL_ERROR "EYECC, WORK_DIR and EXAMPLES_DIR must be set")
 endif()
@@ -11,15 +13,17 @@ file(MAKE_DIRECTORY "${WORK_DIR}")
 set(total 0)
 set(failed 0)
 
-macro(report name ok)
+function(report name passed)
     math(EXPR total "${total} + 1")
-    if(${ok})
+    set(total "${total}" PARENT_SCOPE)
+    if(passed)
         message(STATUS "PASS: ${name}")
     else()
         math(EXPR failed "${failed} + 1")
+        set(failed "${failed}" PARENT_SCOPE)
         message(STATUS "FAIL: ${name}")
     endif()
-endmacro()
+endfunction()
 
 macro(run_eyecc)
     execute_process(
@@ -33,7 +37,7 @@ endmacro()
 
 macro(expect_exit name expected)
     set(ok FALSE)
-    if(rc EQUAL ${expected})
+    if("${rc}" STREQUAL "${expected}")
         set(ok TRUE)
     endif()
     report("${name}" ${ok})
@@ -44,8 +48,8 @@ foreach(ex hello factorial arrays objects functions loops strings io
            spec_example const_wrap zero_array empty_object)
     run_eyecc("${EXAMPLES_DIR}/${ex}.eye" -o "${WORK_DIR}/${ex}.eyeb")
     set(ok FALSE)
-    if(rc EQUAL 0 AND EXISTS "${WORK_DIR}/${ex}.eyeb")
-        file(READ "${WORK_DIR}/${ex}.eyeb" magic HEX LIMIT 4)
+    if("${rc}" STREQUAL "0" AND EXISTS "${WORK_DIR}/${ex}.eyeb")
+        file(READ "${WORK_DIR}/${ex}.eyeb" magic LIMIT 4 HEX)
         if(magic STREQUAL "45594542")
             set(ok TRUE)
         endif()
@@ -82,7 +86,7 @@ file(WRITE "${WORK_DIR}/multi.eye"
      "func main(): int { int a = true; int b = false; return z; }\n")
 run_eyecc("${WORK_DIR}/multi.eye" -o "${WORK_DIR}/multi.eyeb" --keep-going)
 set(ok FALSE)
-if(rc EQUAL 3)
+if("${rc}" STREQUAL "3")
     string(REGEX MATCHALL "eyecc: " hits "${err_text}")
     list(LENGTH hits hits_count)
     if(hits_count GREATER_EQUAL 3)

@@ -5,9 +5,13 @@
 #include <iostream>
 #include <string_view>
 
+#ifndef EYEVM_VERSION
+#define EYEVM_VERSION "1.0.0"
+#endif
+
 namespace {
 
-constexpr const char* EYECC_VERSION = "eyecc 1.0.0 (EyeVM compiler, .eyeb format 1.0)";
+constexpr const char* EYECC_VERSION = "eyecc " EYEVM_VERSION " (EyeVM compiler, .eyeb format 1.0)";
 
 void printUsage(std::ostream& os) {
     os << "Usage: eyecc <source.eye> [-o <output.eyeb>] [--keep-going] [--no-debug]\n"

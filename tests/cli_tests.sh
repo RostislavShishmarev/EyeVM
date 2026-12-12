@@ -34,7 +34,7 @@ expect_text() {
 }
 
 expect 0 "--version" "$EYEVM" --version
-expect_text stdout "eyevm" "--version prints the name"
+expect_text stdout "eyevm 1.0.0 (.eyeb format 1.0)" "--version prints the project and format versions"
 expect 0 "--help" "$EYEVM" --help
 expect_text stdout "Usage" "--help prints usage"
 
