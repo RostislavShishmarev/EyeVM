@@ -47,7 +47,7 @@ void enrich(CompileError& e, const std::string& text, const CompileOptions& opts
 } // namespace
 
 std::string formatCompileError(const CompileError& e) {
-    std::string out = "eyecc: " + std::string(kErrorName(e.code)) + " (" +
+    std::string out = "eyecc: " + std::string(::kErrorName(e.code)) + " (" +
                       std::to_string(static_cast<std::uint32_t>(e.code)) + ")\n";
     out += "  at " + (e.file.empty() ? std::string("<input>") : e.file) + ":" +
            std::to_string(e.line) + ":" + std::to_string(e.column) + "\n";
@@ -89,7 +89,6 @@ std::expected<void, CompileError> compileFile(const std::filesystem::path& src,
             enrich(e, text, opts);
         }
         if (opts.keep_going) {
-            // Контракт: при keep_going все диагностики печатаются здесь (stderr).
             for (const auto& e : errors) {
                 std::cerr << formatCompileError(e);
             }

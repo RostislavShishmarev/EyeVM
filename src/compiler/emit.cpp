@@ -6,10 +6,17 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
 #include <fstream>
 #include <numeric>
 #include <set>
+#include <span>
+#include <string>
 #include <utility>
+#include <variant>
+#include <vector>
 
 namespace eyevm::compiler {
 namespace {
@@ -27,6 +34,24 @@ consteval std::array<std::uint32_t, 256> makeCrcTable() {
 }
 
 inline constexpr auto CRC_TABLE = makeCrcTable();
+
+constexpr bool isKnownOpcode(std::uint8_t byte) noexcept {
+    return !OPCODE_TABLE[byte].mnemonic.empty();
+}
+
+constexpr std::size_t operandSize(OperandEncoding enc) noexcept {
+    switch (enc) {
+        case OperandEncoding::None:   return 0;
+        case OperandEncoding::U32:    return 4;
+        case OperandEncoding::I64:    return 8;
+        case OperandEncoding::U32U16: return 6;
+    }
+    return 0;
+}
+
+constexpr std::size_t instructionSize(Opcode op) noexcept {
+    return 1 + operandSize(OPCODE_TABLE[static_cast<std::uint8_t>(op)].encoding);
+}
 
 CompileError emitError(std::string message) {
     return CompileError{ErrorCode::CompileType, std::move(message), {}, 0, 0, {}};

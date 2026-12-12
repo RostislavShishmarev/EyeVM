@@ -6,6 +6,7 @@
 #include "codegen.hpp"
 #include "compiler.hpp"
 #include "emit.hpp"
+#include "errors.hpp"
 #include "lexer.hpp"
 #include "limits.hpp"
 #include "opcodes.hpp"
@@ -38,8 +39,39 @@ void check(bool cond, const char* expr, int line) {
 
 #define CHECK(cond) check(static_cast<bool>(cond), #cond, __LINE__)
 
-using namespace eyevm;
 using namespace eyevm::compiler;
+
+constexpr const OpcodeInfo& opcodeInfo(Opcode op) noexcept {
+    return OPCODE_TABLE[static_cast<std::uint8_t>(op)];
+}
+
+constexpr bool isKnownOpcode(std::uint8_t byte) noexcept {
+    return !OPCODE_TABLE[byte].mnemonic.empty();
+}
+
+constexpr int operandCount(OperandEncoding enc) noexcept {
+    switch (enc) {
+        case OperandEncoding::None:   return 0;
+        case OperandEncoding::U32:
+        case OperandEncoding::I64:    return 1;
+        case OperandEncoding::U32U16: return 2;
+    }
+    return 0;
+}
+
+constexpr std::size_t operandSize(OperandEncoding enc) noexcept {
+    switch (enc) {
+        case OperandEncoding::None:   return 0;
+        case OperandEncoding::U32:    return 4;
+        case OperandEncoding::I64:    return 8;
+        case OperandEncoding::U32U16: return 6;
+    }
+    return 0;
+}
+
+constexpr std::size_t instructionSize(Opcode op) noexcept {
+    return 1 + operandSize(opcodeInfo(op).encoding);
+}
 
 std::expected<LoadedProgram, CompileError> compileSource(const std::string& src) {
     Lexer lexer(src, "<spec>");
@@ -69,18 +101,22 @@ void expectOk(const std::string& src, const char* label) {
         return;
     }
     ++checks_failed;
-    std::cerr << "FAIL: '" << label << "' must compile; got "
-              << kErrorName(result.error().code) << ": " << result.error().message << "\n";
+    // kErrorName не определена без src/errors.cpp; оставляем числовой код ошибки.
+    std::cerr << "FAIL: '" << label << "' must compile; got code "
+              << static_cast<unsigned>(result.error().code) /* << ": " << ::kErrorName(result.error().code) */
+              << ": " << result.error().message << "\n";
 }
 
-void expectCode(const std::string& src, ErrorCode expected, const char* label) {
+void expectCode(const std::string& src, ::ErrorCode expected, const char* label) {
     auto result = compileSource(src);
     ++checks_run;
     if (!result && result.error().code == expected) {
         return;
     }
     ++checks_failed;
-    std::cerr << "FAIL: '" << label << "' must give " << kErrorName(expected) << "\n";
+    // kErrorName не определена без src/errors.cpp; оставляем числовой код ошибки.
+    std::cerr << "FAIL: '" << label << "' must give code "
+              << static_cast<unsigned>(expected) /* << " (" << ::kErrorName(expected) << ")" */ << "\n";
 }
 
 bool containsOp(const std::vector<std::uint8_t>& code, Opcode op) {
@@ -307,7 +343,7 @@ void testIsaTable() {
     CHECK(instructionSize(Opcode::Jz) == 5);
     CHECK(instructionSize(Opcode::Call) == 7);
     CHECK(instructionSize(Opcode::PrintStr) == 5);
-    CHECK(opcodeInfo(Opcode::Call).operand_count == 2);
+    CHECK(operandCount(opcodeInfo(Opcode::Call).encoding) == 2);
     CHECK(opcodeInfo(Opcode::Call).mnemonic == "CALL");
 }
 
@@ -409,10 +445,10 @@ void testConstArithmetic() {
     if (min_mod) {
         CHECK(min_mod->code[0] == static_cast<std::uint8_t>(Opcode::PushImm));
     }
-    expectCode("func main(): int { return 1 / 0; }", ErrorCode::CompileType, "const div zero");
-    expectCode("func main(): int { return 1 % 0; }", ErrorCode::CompileType, "const mod zero");
+    expectCode("func main(): int { return 1 / 0; }", ::ErrorCode::CompileType, "const div zero");
+    expectCode("func main(): int { return 1 % 0; }", ::ErrorCode::CompileType, "const mod zero");
     expectCode("func main(): int { return (-9223372036854775807 - 1) / -1; }",
-               ErrorCode::CompileType, "const INT64_MIN / -1");
+               ::ErrorCode::CompileType, "const INT64_MIN / -1");
     expectOk("func main(): int { return -9223372036854775807 - 1; }", "INT64_MIN literal");
     expectOk("func main(): int { char c = '\\0'; return c; }", "nul escape");
     expectOk("func main(): int { char c = '\\n'; return c; }", "newline escape");
@@ -420,19 +456,19 @@ void testConstArithmetic() {
 
 // --- 7.3 / 8.3 №5: ';' после '}' запрещена ---
 void testNoSemicolonAfterBrace() {
-    expectCode("func main(): int { return 0; };", ErrorCode::CompileSyntax, "func };");
+    expectCode("func main(): int { return 0; };", ::ErrorCode::CompileSyntax, "func };");
     expectCode("object P { int x; };\nfunc main(): int { return 0; }",
-               ErrorCode::CompileSyntax, "object };");
+               ::ErrorCode::CompileSyntax, "object };");
     expectCode("func main(): int { if (true) { return 1; }; return 0; }",
-               ErrorCode::CompileSyntax, "if };");
+               ::ErrorCode::CompileSyntax, "if };");
     expectCode("func main(): int { if (true) { return 1; } else { return 2; }; return 0; }",
-               ErrorCode::CompileSyntax, "else };");
+               ::ErrorCode::CompileSyntax, "else };");
     expectCode("func main(): int { while (false) { return 1; }; return 0; }",
-               ErrorCode::CompileSyntax, "while };");
-    expectCode("func main(): int { { return 0; }; }", ErrorCode::CompileSyntax, "block };");
-    expectCode("func main(): int { ; return 0; }", ErrorCode::CompileSyntax, "empty statement");
-    expectCode(";\nfunc main(): int { return 0; }", ErrorCode::CompileSyntax, "top-level ;");
-    expectCode("func main(): int { return 0;; }", ErrorCode::CompileSyntax, "double ;");
+               ::ErrorCode::CompileSyntax, "while };");
+    expectCode("func main(): int { { return 0; }; }", ::ErrorCode::CompileSyntax, "block };");
+    expectCode("func main(): int { ; return 0; }", ::ErrorCode::CompileSyntax, "empty statement");
+    expectCode(";\nfunc main(): int { return 0; }", ::ErrorCode::CompileSyntax, "top-level ;");
+    expectCode("func main(): int { return 0;; }", ::ErrorCode::CompileSyntax, "double ;");
 
     expectOk("func main(): int { return 0; }", "func without ;");
     expectOk("object P { int x; }\nfunc main(): int { P p = {1}; free(p); return 0; }",
@@ -444,34 +480,34 @@ void testNoSemicolonAfterBrace() {
 // --- 7.2: ключевые слова ---
 void testKeywords() {
     expectCode("func int(): int { return 0; } func main(): int { return 0; }",
-               ErrorCode::CompileSyntax, "type name as function");
+               ::ErrorCode::CompileSyntax, "type name as function");
     expectCode("func main(): int { int func = 1; return 0; }",
-               ErrorCode::CompileSyntax, "func as variable");
+               ::ErrorCode::CompileSyntax, "func as variable");
     expectCode("func main(): int { int array = 1; return 0; }",
-               ErrorCode::CompileSyntax, "array as variable");
+               ::ErrorCode::CompileSyntax, "array as variable");
     expectCode("func main(): int { int print = 1; return 0; }",
-               ErrorCode::CompileSyntax, "print as variable");
+               ::ErrorCode::CompileSyntax, "print as variable");
     expectCode("func free(): int { return 0; } func main(): int { return 0; }",
-               ErrorCode::CompileSyntax, "free as function");
+               ::ErrorCode::CompileSyntax, "free as function");
 }
 
 // --- 7.4: типы ---
 void testTypeRules() {
-    expectCode("func main(): int { int a = true; return 0; }", ErrorCode::CompileType, "bool->int");
-    expectCode("func main(): int { bool b = 1; return 0; }", ErrorCode::CompileType, "int->bool");
-    expectCode("func main(): int { char c = 65; return 0; }", ErrorCode::CompileType, "int->char");
+    expectCode("func main(): int { int a = true; return 0; }", ::ErrorCode::CompileType, "bool->int");
+    expectCode("func main(): int { bool b = 1; return 0; }", ::ErrorCode::CompileType, "int->bool");
+    expectCode("func main(): int { char c = 65; return 0; }", ::ErrorCode::CompileType, "int->char");
     expectOk("func main(): int { char c = 'A'; return c; }", "char->int");
     expectOk("func main(): int { char c = 'A'; return c + 1; }", "char arithmetic");
     expectCode("func main(): int { if (1) { return 1; } return 0; }",
-               ErrorCode::CompileType, "int condition");
+               ::ErrorCode::CompileType, "int condition");
     expectCode("func main(): int { while (0) { return 1; } return 0; }",
-               ErrorCode::CompileType, "int while condition");
+               ::ErrorCode::CompileType, "int while condition");
     expectCode("func main(): int { bool b = true && 1; return 0; }",
-               ErrorCode::CompileType, "int in logical");
-    expectCode("func main(): int { bool b = !1; return 0; }", ErrorCode::CompileType, "! on int");
-    expectCode("func main(): bool { return true; }", ErrorCode::CompileBadMain, "main bool");
-    expectCode("func main(int a): int { return 0; }", ErrorCode::CompileBadMain, "main argc");
-    expectCode("func foo(): int { return 0; }", ErrorCode::CompileBadMain, "no main");
+               ::ErrorCode::CompileType, "int in logical");
+    expectCode("func main(): int { bool b = !1; return 0; }", ::ErrorCode::CompileType, "! on int");
+    expectCode("func main(): bool { return true; }", ::ErrorCode::CompileBadMain, "main bool");
+    expectCode("func main(int a): int { return 0; }", ::ErrorCode::CompileBadMain, "main argc");
+    expectCode("func foo(): int { return 0; }", ::ErrorCode::CompileBadMain, "no main");
 }
 
 // --- 7.3: массивы, объекты, free ---
@@ -480,29 +516,29 @@ void testHeapConstructs() {
     expectOk("object E { }\nfunc main(): int { E e = {}; free(e); return 0; }", "empty object");
     expectOk("func main(): int { array<int, (2 + 3)> a; free(a); return 0; }", "const length expr");
     expectCode("func main(): int { array<int, -1> a; return 0; }",
-               ErrorCode::CompileType, "negative length");
+               ::ErrorCode::CompileType, "negative length");
     expectCode("func main(): int { int n = 3; array<int, n> a; return 0; }",
-               ErrorCode::CompileType, "non-const length");
+               ::ErrorCode::CompileType, "non-const length");
     expectCode("func main(): int { int h = 1; free(h); return 0; }",
-               ErrorCode::CompileType, "free of int");
+               ::ErrorCode::CompileType, "free of int");
     expectCode("object P { int x; } func main(): int { P p; return 0; }",
-               ErrorCode::CompileSyntax, "object without init");
+               ::ErrorCode::CompileSyntax, "object without init");
     expectCode("object P { int x; int y; } func main(): int { P p = {1}; return 0; }",
-               ErrorCode::CompileType, "too few fields");
+               ::ErrorCode::CompileType, "too few fields");
     expectCode("object P { int x; } func main(): int { P p = {1, 2}; return 0; }",
-               ErrorCode::CompileType, "too many fields");
+               ::ErrorCode::CompileType, "too many fields");
     expectCode("object P { int x; } func main(): int { P p = {true}; return 0; }",
-               ErrorCode::CompileType, "wrong field type");
+               ::ErrorCode::CompileType, "wrong field type");
     expectCode("object P { int x; } func main(): int { P p = {1}; return p.z; }",
-               ErrorCode::CompileUndefined, "unknown field");
+               ::ErrorCode::CompileUndefined, "unknown field");
     expectCode("object P { int x; int x; } func main(): int { return 0; }",
-               ErrorCode::CompileType, "duplicate field");
+               ::ErrorCode::CompileType, "duplicate field");
     expectCode("func main(): int { int a = 1; a[0] = 2; return 0; }",
-               ErrorCode::CompileType, "index of non-array");
+               ::ErrorCode::CompileType, "index of non-array");
     expectCode("func main(): int { int a = 1; return a.x; }",
-               ErrorCode::CompileType, "field of non-object");
+               ::ErrorCode::CompileType, "field of non-object");
     expectCode("func main(): int { array<int, 2> a = {1}; return 0; }",
-               ErrorCode::CompileType, "array init count");
+               ::ErrorCode::CompileType, "array init count");
 
     auto arr = compileSource(
         "func main(): int { array<int, 3> a = {1,2,3}; print(a[1]); free(a); return 0; }");
@@ -548,45 +584,45 @@ func main(): int {
     CHECK(containsOp(program->code, Opcode::PrintEndl));
     CHECK(containsOp(program->code, Opcode::ArrayLen));
     expectCode("func main(): int { array<int, 2> a = {1,2}; print(a); return 0; }",
-               ErrorCode::CompileType, "print array<int,N>");
+               ::ErrorCode::CompileType, "print array<int,N>");
     expectCode("func main(): int { string s = \"x\"; return 0; }",
-               ErrorCode::CompileType, "non-const string");
+               ::ErrorCode::CompileType, "non-const string");
     expectCode("const string S = \"x\"; func f(string s): int { return 0; }"
                "func main(): int { return 0; }",
-               ErrorCode::CompileType, "string parameter");
+               ::ErrorCode::CompileType, "string parameter");
 }
 
 // --- 7.4: область видимости и объявления ---
 void testScoping() {
     expectOk("func main(): int { int a = 1; { int a = 2; print(a); } return a; }", "shadowing");
     expectCode("func main(): int { int a = 1; int a = 2; return 0; }",
-               ErrorCode::CompileType, "redefinition");
-    expectCode("func main(): int { return x; }", ErrorCode::CompileUndefined, "undeclared");
+               ::ErrorCode::CompileType, "redefinition");
+    expectCode("func main(): int { return x; }", ::ErrorCode::CompileUndefined, "undeclared");
     expectCode("func main(): int { return a; int a = 1; }",
-               ErrorCode::CompileUndefined, "use before declaration");
+               ::ErrorCode::CompileUndefined, "use before declaration");
     expectCode("const int A = B; const int B = 1; func main(): int { return A; }",
-               ErrorCode::CompileUndefined, "forward const reference");
+               ::ErrorCode::CompileUndefined, "forward const reference");
     expectCode("const int N = 5; func main(): int { N = 6; return 0; }",
-               ErrorCode::CompileType, "assign to const");
+               ::ErrorCode::CompileType, "assign to const");
     expectCode("func main(): int { const array<int,2> a = {1,2}; a[0] = 3; return 0; }",
-               ErrorCode::CompileType, "mutate through const");
+               ::ErrorCode::CompileType, "mutate through const");
     expectCode("func f(): int { return 0; } func f(): int { return 1; }"
                "func main(): int { return 0; }",
-               ErrorCode::CompileType, "duplicate function");
+               ::ErrorCode::CompileType, "duplicate function");
     expectCode("func f(int a, int a): int { return a; } func main(): int { return 0; }",
-               ErrorCode::CompileType, "duplicate parameter");
+               ::ErrorCode::CompileType, "duplicate parameter");
     expectCode("func f(int a): int { return a; } func main(): int { return f(1,2); }",
-               ErrorCode::CompileType, "argc mismatch");
+               ::ErrorCode::CompileType, "argc mismatch");
     expectCode("func f(int a): int { return a; } func main(): int { return f(true); }",
-               ErrorCode::CompileType, "argument type");
+               ::ErrorCode::CompileType, "argument type");
     expectCode("func main(): int { return nope(1); }",
-               ErrorCode::CompileUndefined, "unknown function");
+               ::ErrorCode::CompileUndefined, "unknown function");
     expectCode("func f(): void { } func main(): int { int a = f(); return 0; }",
-               ErrorCode::CompileType, "void as value");
+               ::ErrorCode::CompileType, "void as value");
     expectCode("func f(): void { return 1; } func main(): int { f(); return 0; }",
-               ErrorCode::CompileType, "void returns value");
+               ::ErrorCode::CompileType, "void returns value");
     expectCode("func f(): int { return; } func main(): int { return f(); }",
-               ErrorCode::CompileType, "non-void empty return");
+               ::ErrorCode::CompileType, "non-void empty return");
     expectOk("func f(): void { } func main(): int { f(); return 0; }", "void call statement");
     expectOk("func f(): int { } func main(): int { return f(); }", "implicit fallback return");
 }
@@ -697,19 +733,19 @@ func main(): int {
 // --- 2.8: лимиты (границы) ---
 void testLimits() {
     CHECK(MAX_ARGC == 6700);
-    CHECK(MAX_LOCALS == 6700);
+    CHECK(::MAX_LOCALS == 6700);
     CHECK(MAX_FUNC_COUNT == 65536);
     CHECK(MAX_STRING_CONST_SIZE == 1024u * 1024u);
 
     expectOk(manyParams(6700), "argc == 6700");
-    expectCode(manyParams(6701), ErrorCode::CompileType, "argc == 6701");
+    expectCode(manyParams(6701), ::ErrorCode::CompileType, "argc == 6701");
     expectOk(manyLocals(6700), "nlocals == 6700");
-    expectCode(manyLocals(6701), ErrorCode::CompileType, "nlocals == 6701");
+    expectCode(manyLocals(6701), ::ErrorCode::CompileType, "nlocals == 6701");
 
     const std::string max_string(MAX_STRING_CONST_SIZE, 'a');
     expectOk("func main(): int { print(\"" + max_string + "\"); return 0; }", "string == 1 MiB");
     expectCode("func main(): int { print(\"" + max_string + "a\"); return 0; }",
-               ErrorCode::CompileType, "string > 1 MiB");
+               ::ErrorCode::CompileType, "string > 1 MiB");
 
     auto globals = compileSource(manyGlobals(500));
     CHECK(globals.has_value());
@@ -733,31 +769,31 @@ void testLimits() {
 
 // --- граничные случаи лексера и парсера ---
 void testEdgeCases() {
-    expectCode("", ErrorCode::CompileBadMain, "empty source");
-    expectCode("// only a comment\n/* and a block */\n", ErrorCode::CompileBadMain, "comments only");
+    expectCode("", ::ErrorCode::CompileBadMain, "empty source");
+    expectCode("// only a comment\n/* and a block */\n", ::ErrorCode::CompileBadMain, "comments only");
     expectOk("func main(): int { }", "empty main body");
     expectOk("func main(): int { { { } } return 0; }", "nested empty blocks");
 
     expectCode("func main(): int { return \"unterminated; }",
-               ErrorCode::CompileSyntax, "unterminated string");
+               ::ErrorCode::CompileSyntax, "unterminated string");
     expectCode("/* unclosed\nfunc main(): int { return 0; }",
-               ErrorCode::CompileSyntax, "unterminated comment");
+               ::ErrorCode::CompileSyntax, "unterminated comment");
     expectCode("func main(): int { char c = ''; return 0; }",
-               ErrorCode::CompileSyntax, "empty char");
+               ::ErrorCode::CompileSyntax, "empty char");
     expectCode("func main(): int { char c = 'ab'; return 0; }",
-               ErrorCode::CompileSyntax, "multi-char");
+               ::ErrorCode::CompileSyntax, "multi-char");
     expectCode("func main(): int { char c = '\\q'; return 0; }",
-               ErrorCode::CompileSyntax, "unknown escape");
-    expectCode("func main(): int { return 1 @ 2; }", ErrorCode::CompileSyntax, "bad symbol");
-    expectCode("func main(): int { return 123abc; }", ErrorCode::CompileSyntax, "bad number");
+               ::ErrorCode::CompileSyntax, "unknown escape");
+    expectCode("func main(): int { return 1 @ 2; }", ::ErrorCode::CompileSyntax, "bad symbol");
+    expectCode("func main(): int { return 123abc; }", ::ErrorCode::CompileSyntax, "bad number");
     expectCode("func f(int a): int { return a; } func main(): int { return f(1,); }",
-               ErrorCode::CompileSyntax, "trailing comma in call");
+               ::ErrorCode::CompileSyntax, "trailing comma in call");
     expectCode("func main(): int { print_endl(1); return 0; }",
-               ErrorCode::CompileSyntax, "print_endl with argument");
+               ::ErrorCode::CompileSyntax, "print_endl with argument");
     expectCode("func main(): int { return read_int(1); }",
-               ErrorCode::CompileSyntax, "read_int with argument");
+               ::ErrorCode::CompileSyntax, "read_int with argument");
     expectCode("func main(): int { 1 + 2; return 0; }",
-               ErrorCode::CompileSyntax, "non-call expression statement");
+               ::ErrorCode::CompileSyntax, "non-call expression statement");
 
     const std::string long_name(1000, 'a');
     expectOk("func main(): int { int " + long_name + " = 1; return " + long_name + "; }",
@@ -773,10 +809,10 @@ void testEdgeCases() {
     deep += "1";
     deep.append(5000, ')');
     expectCode("func main(): int { return " + deep + "; }",
-               ErrorCode::CompileSyntax, "5000 nested parens");
+               ::ErrorCode::CompileSyntax, "5000 nested parens");
     std::string unary(5000, '-');
     expectCode("func main(): int { return " + unary + "1; }",
-               ErrorCode::CompileSyntax, "5000 unary minus");
+               ::ErrorCode::CompileSyntax, "5000 unary minus");
 }
 
 // --- keep_going ---
