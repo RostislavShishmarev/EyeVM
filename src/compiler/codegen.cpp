@@ -4,11 +4,13 @@
 
 namespace eyevm::compiler {
 
-Codegen::Codegen(const Program& program) : program_(program) {}
+Codegen::Codegen(const Program& program, std::string file)
+    : program_(program), file_(std::move(file)) {}
 
-void Codegen::fail(std::string message) {
+void Codegen::fail(std::string message, SourceLoc loc) {
     if (!this->error_) {
-        this->error_ = CompileError{ErrorCode::CompileType, std::move(message), {}, 0, 0, {}};
+        this->error_ = CompileError{ErrorCode::CompileType, std::move(message),
+                                    this->file_, loc.line, loc.column, {}};
     }
 }
 
@@ -35,9 +37,9 @@ std::size_t Codegen::jump(Opcode opcode) {
     return pos;
 }
 
-void Codegen::patch(std::size_t pos, std::uint32_t target) {
+void Codegen::patch(std::size_t pos, std::uint32_t target, SourceLoc loc) {
     if (target > this->code_.size() || pos + 4 > this->code_.size()) {
-        this->fail("internal: jump target out of code segment");
+        this->fail("internal: jump target out of code segment", loc);
         return;
     }
     for (unsigned i = 0; i < 4; ++i) {
@@ -45,54 +47,54 @@ void Codegen::patch(std::size_t pos, std::uint32_t target) {
     }
 }
 
-std::uint32_t Codegen::internInt(std::int64_t v) {
+std::uint32_t Codegen::internInt(std::int64_t v, SourceLoc loc) {
     auto it = this->int_consts_.find(v);
     if (it != this->int_consts_.end()) {
         return it->second;
     }
     if (this->constants_.size() >= MAX_CONST_COUNT) {
-        this->fail("constant pool limit exceeded");
+        this->fail("constant pool limit exceeded", loc);
         return 0;
     }
     const auto index = static_cast<std::uint32_t>(this->constants_.size());
-    this->constants_.push_back(Constant{v});
+    this->constants_.emplace_back(std::in_place_type<std::int64_t>, v);
     this->int_consts_.emplace(v, index);
     return index;
 }
 
-std::uint32_t Codegen::internString(const std::string& s) {
+std::uint32_t Codegen::internString(const std::string& s, SourceLoc loc) {
     auto it = this->str_consts_.find(s);
     if (it != this->str_consts_.end()) {
         return it->second;
     }
     if (s.size() > MAX_STRING_CONST_SIZE) {
-        this->fail("string constant exceeds 1 MiB");
+        this->fail("string constant exceeds 1 MiB", loc);
         return 0;
     }
     if (this->constants_.size() >= MAX_CONST_COUNT) {
-        this->fail("constant pool limit exceeded");
+        this->fail("constant pool limit exceeded", loc);
         return 0;
     }
     const auto index = static_cast<std::uint32_t>(this->constants_.size());
-    this->constants_.push_back(Constant{s});
+    this->constants_.emplace_back(std::in_place_type<std::string>, s);
     this->str_consts_.emplace(s, index);
     return index;
 }
 
-void Codegen::pushInt(std::int64_t v) {
+void Codegen::pushInt(std::int64_t v, SourceLoc loc) {
     if (v >= INT32_MIN && v <= INT32_MAX) {
         this->op(Opcode::PushImm);
         this->i64(v);
     } else {
         this->op(Opcode::PushConst);
-        this->u32(this->internInt(v));
+        this->u32(this->internInt(v, loc));
     }
 }
 
-std::uint32_t Codegen::allocTemp() {
+std::uint32_t Codegen::allocTemp(SourceLoc loc) {
     const std::uint32_t slot = this->next_local_++;
     if (this->next_local_ - this->current_argc_ > MAX_LOCALS) {
-        this->fail("too many locals (including compiler temporaries)");
+        this->fail("too many locals (including compiler temporaries)", loc);
     }
     return slot;
 }
@@ -125,28 +127,31 @@ void Codegen::genFunction(const FunctionDecl& fn) {
     FunctionMeta meta;
     meta.entry_pc = this->here();
     meta.argc = static_cast<std::uint16_t>(fn.params.size());
-    meta.name_const = this->internString(fn.name);
+    meta.name_const = this->internString(fn.name, fn.loc);
     this->current_argc_ = meta.argc;
     this->next_local_ = static_cast<std::uint32_t>(meta.argc) + fn.nlocals;
 
     if (fn.body) {
         this->genStmt(*fn.body);
     }
-    // Спека 8.3 №7: функция обязана заканчиваться RET/HALT/JMP.
-    this->pushInt(0);
-    this->op(Opcode::Ret);
-    if (fn.name == "main") {
+    // Void uses one dummy result word. A non-void function has no reachable
+    // fallthrough (checked by Sema); HALT is an unreachable structural target
+    // for patched branches and satisfies the required final opcode.
+    if (fn.return_type.kind == Type::Kind::Void) {
+        this->pushInt(0, fn.loc);
+        this->op(Opcode::Ret);
+    } else {
         this->op(Opcode::Halt);
     }
 
     if (this->next_local_ - this->current_argc_ > MAX_LOCALS) {
-        this->fail("too many locals in function '" + fn.name + "'");
+        this->fail("too many locals in function '" + fn.name + "'", fn.loc);
         return;
     }
     meta.nlocals = static_cast<std::uint16_t>(this->next_local_ - this->current_argc_);
     this->functions_.push_back(meta);
     if (this->code_.size() > MAX_CODE_SIZE) {
-        this->fail("code size limit exceeded");
+        this->fail("code size limit exceeded", fn.loc);
     }
 }
 
@@ -182,11 +187,11 @@ void Codegen::genStmt(const Stmt& stmt) {
             this->genStmt(*stmt.then_body);
             if (stmt.else_body) {
                 const std::size_t jend = this->jump(Opcode::Jmp);
-                this->patch(jz, this->here());
+                this->patch(jz, this->here(), stmt.loc);
                 this->genStmt(*stmt.else_body);
-                this->patch(jend, this->here());
+                this->patch(jend, this->here(), stmt.loc);
             } else {
-                this->patch(jz, this->here());
+                this->patch(jz, this->here(), stmt.loc);
             }
             return;
         }
@@ -197,14 +202,14 @@ void Codegen::genStmt(const Stmt& stmt) {
             this->genStmt(*stmt.then_body);
             this->op(Opcode::Jmp);
             this->u32(loop_start);
-            this->patch(jz, this->here());
+            this->patch(jz, this->here(), stmt.loc);
             return;
         }
         case Stmt::Kind::Return:
             if (stmt.value) {
                 this->genExpr(*stmt.value);
             } else {
-                this->pushInt(0);
+                this->pushInt(0, stmt.loc);
             }
             this->op(Opcode::Ret);
             return;
@@ -237,12 +242,12 @@ void Codegen::genVarDecl(const VarDecl& decl) {
             this->u32(decl.slot);
             return;
         }
-        this->pushInt(static_cast<std::int64_t>(decl.type.array_len));
+        this->pushInt(static_cast<std::int64_t>(decl.type.array_len), decl.loc);
         this->op(Opcode::NewArray);
         if (decl.init) {
             for (std::size_t i = 0; i < decl.init->items.size(); ++i) {
                 this->op(Opcode::Dup);
-                this->pushInt(static_cast<std::int64_t>(i));
+                this->pushInt(static_cast<std::int64_t>(i), decl.loc);
                 this->genExpr(*decl.init->items[i]);
                 this->op(Opcode::StoreElem);
             }
@@ -260,19 +265,19 @@ void Codegen::genVarDecl(const VarDecl& decl) {
         }
         const ObjectDecl* obj = this->program_.findObject(decl.type.object_name);
         if (!obj || !decl.init) {
-            this->fail("internal: object initializer missing");
+            this->fail("internal: object initializer missing", decl.loc);
             return;
         }
         // Спека 4.7: data[0] = type_id, поля со смещений 1..N.
-        this->pushInt(static_cast<std::int64_t>(obj->fields.size() + 1));
+        this->pushInt(static_cast<std::int64_t>(obj->fields.size() + 1), decl.loc);
         this->op(Opcode::Alloc);
         this->op(Opcode::Dup);
-        this->pushInt(0);
-        this->pushInt(static_cast<std::int64_t>(obj->type_id));
+        this->pushInt(0, decl.loc);
+        this->pushInt(static_cast<std::int64_t>(obj->type_id), decl.loc);
         this->op(Opcode::StoreAt);
         for (std::size_t i = 0; i < decl.init->items.size(); ++i) {
             this->op(Opcode::Dup);
-            this->pushInt(static_cast<std::int64_t>(i + 1));
+            this->pushInt(static_cast<std::int64_t>(i + 1), decl.loc);
             this->genExpr(*decl.init->items[i]);
             this->op(Opcode::StoreAt);
         }
@@ -283,7 +288,7 @@ void Codegen::genVarDecl(const VarDecl& decl) {
     if (decl.init) {
         this->genExpr(*decl.init);
     } else {
-        this->pushInt(0);
+        this->pushInt(0, decl.loc);
     }
     this->op(Opcode::StoreLocal);
     this->u32(decl.slot);
@@ -306,12 +311,12 @@ void Codegen::genAssign(const Stmt& stmt) {
             return;
         case Expr::Kind::Field:
             this->genExpr(*target.lhs);
-            this->pushInt(static_cast<std::int64_t>(target.field_offset));
+            this->pushInt(static_cast<std::int64_t>(target.field_offset), target.loc);
             this->genExpr(*stmt.value);
             this->op(Opcode::StoreAt);
             return;
         default:
-            this->fail("internal: invalid assignment target");
+            this->fail("internal: invalid assignment target", target.loc);
             return;
     }
 }
@@ -333,15 +338,15 @@ void Codegen::genPrint(const Expr& value) {
             return;
         case TK::String:
             this->op(Opcode::PrintStr);
-            this->u32(this->internString(value.const_str));
+            this->u32(this->internString(value.const_str, value.loc));
             return;
         case TK::Array: {
-            const std::uint32_t t_addr = this->allocTemp();
-            const std::uint32_t t_i = this->allocTemp();
+            const std::uint32_t t_addr = this->allocTemp(value.loc);
+            const std::uint32_t t_i = this->allocTemp(value.loc);
             this->genExpr(value);
             this->op(Opcode::StoreLocal);
             this->u32(t_addr);
-            this->pushInt(0);
+            this->pushInt(0, value.loc);
             this->op(Opcode::StoreLocal);
             this->u32(t_i);
             const std::uint32_t loop = this->here();
@@ -360,17 +365,17 @@ void Codegen::genPrint(const Expr& value) {
             this->op(Opcode::PrintChar);
             this->op(Opcode::LoadLocal);
             this->u32(t_i);
-            this->pushInt(1);
+            this->pushInt(1, value.loc);
             this->op(Opcode::Add);
             this->op(Opcode::StoreLocal);
             this->u32(t_i);
             this->op(Opcode::Jmp);
             this->u32(loop);
-            this->patch(jz, this->here());
+            this->patch(jz, this->here(), value.loc);
             return;
         }
         default:
-            this->fail("internal: unsupported print type");
+            this->fail("internal: unsupported print type", value.loc);
             return;
     }
 }
@@ -380,14 +385,14 @@ void Codegen::genExpr(const Expr& e) {
         return;
     }
     if (e.is_const && isScalar(e.type)) {
-        this->pushInt(e.const_value);
+        this->pushInt(e.const_value, e.loc);
         return;
     }
     switch (e.kind) {
         case Expr::Kind::IntLit:
         case Expr::Kind::BoolLit:
         case Expr::Kind::CharLit:
-            this->pushInt(e.value);
+            this->pushInt(e.value, e.loc);
             return;
         case Expr::Kind::Name:
             switch (e.storage) {
@@ -400,21 +405,19 @@ void Codegen::genExpr(const Expr& e) {
                     this->u32(e.slot);
                     return;
                 case Expr::Storage::ConstValue:
-                    this->pushInt(e.const_value);
+                    this->pushInt(e.const_value, e.loc);
                     return;
                 default:
-                    this->fail("internal: string/unresolved value in expression");
+                    this->fail("internal: string/unresolved value in expression", e.loc);
                     return;
             }
         case Expr::Kind::Unary:
             this->genExpr(*e.lhs);
             if (e.un_op == UnOp::Neg) {
                 this->op(Opcode::Neg);
-            } else if (e.un_op == UnOp::BitNot) {
-                this->op(Opcode::Not);
             } else {
                 // !a -> PUSH_IMM 0; CMP_EQ (спека 3.8: NOT побитовый)
-                this->pushInt(0);
+                this->pushInt(0, e.loc);
                 this->op(Opcode::CmpEq);
             }
             return;
@@ -428,9 +431,6 @@ void Codegen::genExpr(const Expr& e) {
                 case BinOp::Mul:    this->op(Opcode::Mul); break;
                 case BinOp::Div:    this->op(Opcode::Div); break;
                 case BinOp::Mod:    this->op(Opcode::Mod); break;
-                case BinOp::BitAnd: this->op(Opcode::And); break;
-                case BinOp::BitOr:  this->op(Opcode::Or); break;
-                case BinOp::BitXor: this->op(Opcode::Xor); break;
                 case BinOp::Eq:     this->op(Opcode::CmpEq); break;
                 case BinOp::Ne:     this->op(Opcode::CmpNe); break;
                 case BinOp::Lt:     this->op(Opcode::CmpLt); break;
@@ -456,7 +456,7 @@ void Codegen::genExpr(const Expr& e) {
             return;
         case Expr::Kind::Field:
             this->genExpr(*e.lhs);
-            this->pushInt(static_cast<std::int64_t>(e.field_offset));
+            this->pushInt(static_cast<std::int64_t>(e.field_offset), e.loc);
             this->op(Opcode::LoadAt);
             return;
         case Expr::Kind::ReadInt:
@@ -467,7 +467,7 @@ void Codegen::genExpr(const Expr& e) {
             return;
         case Expr::Kind::StringLit:
         case Expr::Kind::InitList:
-            this->fail("internal: unsupported expression in codegen");
+            this->fail("internal: unsupported expression in codegen", e.loc);
             return;
     }
 }

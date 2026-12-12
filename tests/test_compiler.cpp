@@ -90,7 +90,7 @@ std::expected<LoadedProgram, CompileError> compileString(const std::string& src)
     if (!errors.empty()) {
         return std::unexpected(errors.front());
     }
-    Codegen codegen(*program);
+    Codegen codegen(*program, "<test>");
     return codegen.run();
 }
 

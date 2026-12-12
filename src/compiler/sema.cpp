@@ -28,6 +28,32 @@ std::int64_t wrapNeg(std::int64_t a) {
     return std::bit_cast<std::int64_t>(std::uint64_t{0} - std::bit_cast<std::uint64_t>(a));
 }
 
+// Whether control can reach the end of a statement normally. Eye has no break.
+// This pass runs after type checking, including on unreachable statements.
+bool fallsThrough(const Stmt& stmt) {
+    switch (stmt.kind) {
+        case Stmt::Kind::Return:
+            return false;
+        case Stmt::Kind::Block:
+            for (const auto& child : stmt.body) {
+                if (child && !fallsThrough(*child)) return false;
+            }
+            return true;
+        case Stmt::Kind::If:
+            if (stmt.cond && stmt.cond->type.kind == TK::Bool && stmt.cond->is_const) {
+                const auto& branch = stmt.cond->const_value != 0 ? stmt.then_body : stmt.else_body;
+                return !branch || fallsThrough(*branch);
+            }
+            return !stmt.then_body || fallsThrough(*stmt.then_body) ||
+                   !stmt.else_body || fallsThrough(*stmt.else_body);
+        case Stmt::Kind::While:
+            return !(stmt.cond && stmt.cond->type.kind == TK::Bool &&
+                     stmt.cond->is_const && stmt.cond->const_value != 0);
+        default:
+            return true;
+    }
+}
+
 } // namespace
 
 Sema::Sema(Program& program, std::string file_name, bool keep_going,
@@ -260,6 +286,11 @@ void Sema::checkFunction(FunctionDecl& fn) {
             if (stmt) this->checkStmt(*stmt);
         }
     }
+    if (!this->failed() && fn.body && fn.return_type.kind != TK::Void &&
+        fn.return_type.kind != TK::Error && fallsThrough(*fn.body)) {
+        this->report(ErrorCode::CompileType, fn.loc,
+                     "non-void function '" + fn.name + "' may reach its end without return");
+    }
     this->popScope();
     fn.nlocals = this->next_local_ - static_cast<std::uint32_t>(fn.params.size());
     this->current_function_ = nullptr;
@@ -463,6 +494,9 @@ void Sema::checkAssign(Stmt& stmt) {
     // Index / Field.
     this->checkExpr(target);
     const Expr* base = target.lhs.get();
+    while (base && (base->kind == Expr::Kind::Index || base->kind == Expr::Kind::Field)) {
+        base = base->lhs.get();
+    }
     if (base && base->kind == Expr::Kind::Name) {
         const Symbol* sym = this->lookup(base->text);
         if (sym && sym->is_const) {
@@ -614,10 +648,7 @@ void Sema::checkExpr(Expr& e) {
             e.type = primitiveType(TK::Int);
             if (e.lhs->is_const) {
                 e.is_const = true;
-                e.const_value = e.un_op == UnOp::Neg
-                                    ? wrapNeg(e.lhs->const_value)
-                                    : std::bit_cast<std::int64_t>(
-                                          ~std::bit_cast<std::uint64_t>(e.lhs->const_value));
+                e.const_value = wrapNeg(e.lhs->const_value);
             }
             return;
         }
@@ -636,11 +667,10 @@ void Sema::checkExpr(Expr& e) {
             const std::int64_t b = e.rhs->const_value;
             switch (e.bin_op) {
                 case BinOp::Add: case BinOp::Sub: case BinOp::Mul:
-                case BinOp::Div: case BinOp::Mod:
-                case BinOp::BitAnd: case BinOp::BitOr: case BinOp::BitXor: {
+                case BinOp::Div: case BinOp::Mod: {
                     if (!isNumeric(lt) || !isNumeric(rt)) {
                         this->report(ErrorCode::CompileType, e.loc,
-                                      "arithmetic/bitwise operator requires int/char operands");
+                                      "arithmetic operator requires int/char operands");
                         e.type = primitiveType(TK::Error);
                         return;
                     }
@@ -673,18 +703,7 @@ void Sema::checkExpr(Expr& e) {
                             }
                             e.const_value = e.bin_op == BinOp::Div ? a / b : a % b;
                             break;
-                        case BinOp::BitAnd:
-                            e.const_value = std::bit_cast<std::int64_t>(
-                                std::bit_cast<std::uint64_t>(a) & std::bit_cast<std::uint64_t>(b));
-                            break;
-                        case BinOp::BitOr:
-                            e.const_value = std::bit_cast<std::int64_t>(
-                                std::bit_cast<std::uint64_t>(a) | std::bit_cast<std::uint64_t>(b));
-                            break;
-                        default:
-                            e.const_value = std::bit_cast<std::int64_t>(
-                                std::bit_cast<std::uint64_t>(a) ^ std::bit_cast<std::uint64_t>(b));
-                            break;
+                        default: break; // Other operators handled by the outer switch.
                     }
                     return;
                 }

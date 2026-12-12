@@ -6,6 +6,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace eyevm::compiler {
 
@@ -16,6 +17,7 @@ struct CompileError {
     std::uint32_t line{0};
     std::uint32_t column{0};
     std::string source_line;
+    std::vector<CompileError> additional{};
 };
 
 struct CompileOptions {

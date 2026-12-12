@@ -37,11 +37,8 @@ private:
     bool fatal() const;
     void report(const Token& tok, std::string message);
     void synchronize();
-    // helper'ы для разбора функций в двух стилях — C-style и func-style
-    bool looksLikeCFunction() const;
     bool parseParams(FunctionDecl& fn);
     bool parseBody(FunctionDecl& fn);
-    std::unique_ptr<FunctionDecl> parseCFunction();
 
     std::unique_ptr<FunctionDecl> parseFunction();
     std::unique_ptr<ObjectDecl> parseObject();
