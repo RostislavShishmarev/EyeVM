@@ -20,11 +20,12 @@ namespace eyevm::compiler {
 
 class Codegen {
 public:
-    explicit Codegen(const Program& program);
+    explicit Codegen(const Program& program, std::string file = {});
     std::expected<LoadedProgram, CompileError> run();
 
 private:
     const Program& program_;
+    std::string file_;
     std::vector<std::uint8_t> code_;
     std::vector<Constant> constants_;
     std::vector<FunctionMeta> functions_;
@@ -34,7 +35,7 @@ private:
     std::uint32_t current_argc_{0};
     std::optional<CompileError> error_;
 
-    void fail(std::string message);
+    void fail(std::string message, SourceLoc loc);
     bool failed() const;
 
     void op(Opcode opcode);
@@ -43,11 +44,11 @@ private:
     void i64(std::int64_t v);
     std::uint32_t here() const;
     std::size_t jump(Opcode opcode);
-    void patch(std::size_t pos, std::uint32_t target);
-    std::uint32_t internInt(std::int64_t v);
-    std::uint32_t internString(const std::string& s);
-    void pushInt(std::int64_t v);
-    std::uint32_t allocTemp();
+    void patch(std::size_t pos, std::uint32_t target, SourceLoc loc);
+    std::uint32_t internInt(std::int64_t v, SourceLoc loc);
+    std::uint32_t internString(const std::string& s, SourceLoc loc);
+    void pushInt(std::int64_t v, SourceLoc loc);
+    std::uint32_t allocTemp(SourceLoc loc);
 
     void genFunction(const FunctionDecl& fn);
     void genStmt(const Stmt& stmt);

@@ -21,7 +21,7 @@ enum class TokenKind : std::uint8_t {
     Comma, Semicolon, Colon, Dot, Assign,
     Plus, Minus, Star, Slash, Percent,
     EqEq, BangEq, Lt, Le, Gt, Ge,
-    AmpAmp, PipePipe, Bang, Amp, Pipe, Caret, Tilde,
+    AmpAmp, PipePipe, Bang,
 };
 
 struct Token {

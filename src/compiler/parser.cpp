@@ -55,14 +55,11 @@ int binaryPrec(TokenKind kind) {
         case TokenKind::Le:
         case TokenKind::Gt:
         case TokenKind::Ge:       return 4;
-        case TokenKind::Pipe:     return 5;
-        case TokenKind::Caret:    return 6;
-        case TokenKind::Amp:      return 7;
         case TokenKind::Plus:
-        case TokenKind::Minus:    return 8;
+        case TokenKind::Minus:    return 5;
         case TokenKind::Star:
         case TokenKind::Slash:
-        case TokenKind::Percent:  return 9;
+        case TokenKind::Percent:  return 6;
         default:                  return -1;
     }
 }
@@ -74,9 +71,6 @@ BinOp binOpFromToken(TokenKind kind) {
         case TokenKind::Star:     return BinOp::Mul;
         case TokenKind::Slash:    return BinOp::Div;
         case TokenKind::Percent:  return BinOp::Mod;
-        case TokenKind::Amp:      return BinOp::BitAnd;
-        case TokenKind::Pipe:     return BinOp::BitOr;
-        case TokenKind::Caret:    return BinOp::BitXor;
         case TokenKind::EqEq:     return BinOp::Eq;
         case TokenKind::BangEq:   return BinOp::Ne;
         case TokenKind::Lt:       return BinOp::Lt;
@@ -160,42 +154,6 @@ void Parser::synchronize() {
     }
 }
 
-// "Type Ident (" — C-style function declaration/definition.
-// Аккуратно пропускаем array<...> иначе `array<int, 5> foo()` не распознается.
-bool Parser::looksLikeCFunction() const {
-    if (!isTypeStart(this->current().kind)) {
-        return false;
-    }
-    std::size_t i = 1;
-    if (this->current().kind == TokenKind::KwArray) {
-        if (this->peek(i).kind != TokenKind::Lt) {
-            return false;
-        }
-        int depth = 0;
-        while (i < 256) {
-            const TokenKind k = this->peek(i).kind;
-            if (k == TokenKind::End) {
-                return false;
-            }
-            if (k == TokenKind::Lt) {
-                ++depth;
-            } else if (k == TokenKind::Gt) {
-                --depth;
-                if (depth == 0) {
-                    ++i;
-                    break;
-                }
-            }
-            ++i;
-        }
-    }
-    if (this->peek(i).kind != TokenKind::Identifier) {
-        return false;
-    }
-    ++i;
-    return this->peek(i).kind == TokenKind::LParen;
-}
-
 std::unique_ptr<Program> Parser::parseProgram() {
     auto program = std::make_unique<Program>();
     while (!this->atEnd() && !this->fatal()) {        bool ok = false;
@@ -214,18 +172,10 @@ std::unique_ptr<Program> Parser::parseProgram() {
         } else if (this->check(TokenKind::KwConst) || isTypeStart(this->current().kind) ||
                    (this->check(TokenKind::Identifier) &&
                     this->peek(1).kind == TokenKind::Identifier)) {
-            if (this->looksLikeCFunction()) {
-                auto fn = this->parseCFunction();
-                if (fn) {
-                    program->functions.push_back(std::move(fn));
-                    ok = true;
-                }
-            } else {
-                auto decl = this->parseVarDecl();
-                if (decl) {
-                    program->globals.push_back(std::move(decl));
-                    ok = true;
-                }
+            auto decl = this->parseVarDecl();
+            if (decl) {
+                program->globals.push_back(std::move(decl));
+                ok = true;
             }
         } else {
             this->report(this->current(),
@@ -378,23 +328,6 @@ std::unique_ptr<FunctionDecl> Parser::parseFunction() {
     if (!this->expect(TokenKind::Colon, "':'")) return nullptr;
     fn->return_type_node = this->parseType();
     if (!fn->return_type_node) return nullptr;
-    if (!this->parseBody(*fn)) return nullptr;
-    return fn;
-}
-
-std::unique_ptr<FunctionDecl> Parser::parseCFunction() {
-    // ret name(params) { body }
-    auto fn = std::make_unique<FunctionDecl>();
-    fn->loc = this->current().loc;
-    fn->return_type_node = this->parseType();
-    if (!fn->return_type_node) return nullptr;
-    if (!this->check(TokenKind::Identifier)) {
-        this->report(this->current(), "expected function name");
-        return nullptr;
-    }
-    fn->name = this->current().text;
-    this->advance();
-    if (!this->parseParams(*fn)) return nullptr;
     if (!this->parseBody(*fn)) return nullptr;
     return fn;
 }
@@ -573,7 +506,8 @@ std::unique_ptr<Expr> Parser::parseInitList() {
                 break;
             }
             if (this->check(TokenKind::RBrace)) {
-                break;
+                this->report(this->current(), "trailing comma in initializer list");
+                return nullptr;
             }
         }
     }
@@ -624,15 +558,12 @@ std::unique_ptr<Expr> Parser::parseUnary() {
     }
     DepthGuard guard(this->depth_);
     const Token& tok = this->current();
-    if (tok.kind == TokenKind::Minus || tok.kind == TokenKind::Bang ||
-        tok.kind == TokenKind::Tilde) {
+    if (tok.kind == TokenKind::Minus || tok.kind == TokenKind::Bang) {
         this->advance();
         auto operand = this->parseUnary();
         if (!operand) return nullptr;
         auto e = makeExpr(Expr::Kind::Unary, tok.loc);
-        e->un_op = tok.kind == TokenKind::Minus ? UnOp::Neg
-                 : tok.kind == TokenKind::Bang  ? UnOp::LogNot
-                                                : UnOp::BitNot;
+        e->un_op = tok.kind == TokenKind::Minus ? UnOp::Neg : UnOp::LogNot;
         e->lhs = std::move(operand);
         return e;
     }

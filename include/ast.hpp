@@ -30,12 +30,11 @@ std::string typeToString(const Type& t);
 
 enum class BinOp : std::uint8_t {
     Add, Sub, Mul, Div, Mod,
-    BitAnd, BitOr, BitXor,
     Eq, Ne, Lt, Le, Gt, Ge,
     LogAnd, LogOr,
 };
 
-enum class UnOp : std::uint8_t { Neg, LogNot, BitNot };
+enum class UnOp : std::uint8_t { Neg, LogNot };
 
 struct Expr {
     enum class Kind : std::uint8_t {

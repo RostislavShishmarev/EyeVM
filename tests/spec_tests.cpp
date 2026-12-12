@@ -90,7 +90,7 @@ std::expected<LoadedProgram, CompileError> compileSource(const std::string& src)
     if (!errors.empty()) {
         return std::unexpected(errors.front());
     }
-    Codegen codegen(*program);
+    Codegen codegen(*program, "<test>");
     return codegen.run();
 }
 
@@ -624,7 +624,8 @@ void testScoping() {
     expectCode("func f(): int { return; } func main(): int { return f(); }",
                ::ErrorCode::CompileType, "non-void empty return");
     expectOk("func f(): void { } func main(): int { f(); return 0; }", "void call statement");
-    expectOk("func f(): int { } func main(): int { return f(); }", "implicit fallback return");
+    expectCode("func f(): int { } func main(): int { return f(); }",
+               ::ErrorCode::CompileType, "missing non-void return");
 }
 
 // Программа из спеки 7.5: компилируем и проверяем структуру байткода.
@@ -724,9 +725,9 @@ func main(): int {
         CHECK((*file)[0] == 'E' && (*file)[3] == 'B');
         CHECK(readLeU32(std::span<const std::uint8_t>(*file).subspan(28, 4)) ==
               crc32(std::span<const std::uint8_t>(*file).subspan(HEADER_SIZE)));
-        // Байт-в-байт с эталоном (тот же код, что вы уже видели в /tmp/spec.eyeb).
-        CHECK(file->size() == 343);
-        CHECK(readLeU32(std::span<const std::uint8_t>(*file).subspan(24, 4)) == 264);
+        // Эталон после удаления неявного возврата из не-void функций.
+        CHECK(file->size() == 324);
+        CHECK(readLeU32(std::span<const std::uint8_t>(*file).subspan(24, 4)) == 245);
     }
 }
 
@@ -771,7 +772,7 @@ void testLimits() {
 void testEdgeCases() {
     expectCode("", ::ErrorCode::CompileBadMain, "empty source");
     expectCode("// only a comment\n/* and a block */\n", ::ErrorCode::CompileBadMain, "comments only");
-    expectOk("func main(): int { }", "empty main body");
+    expectCode("func main(): int { }", ::ErrorCode::CompileType, "empty main body");
     expectOk("func main(): int { { { } } return 0; }", "nested empty blocks");
 
     expectCode("func main(): int { return \"unterminated; }",

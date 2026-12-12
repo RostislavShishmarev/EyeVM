@@ -87,9 +87,7 @@ int main(int argc, char** argv) {
     auto result = eyevm::compiler::compileFile(src, out, opts);
     if (!result) {
         const auto& err = result.error();
-        if (!opts.keep_going) {
-            std::cerr << eyevm::compiler::formatCompileError(err);
-        }
+        std::cerr << eyevm::compiler::formatCompileError(err);
         return err.code == ErrorCode::Usage ? 4 : 3;
     }
     return 0;

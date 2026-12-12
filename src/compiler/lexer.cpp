@@ -310,8 +310,6 @@ std::expected<std::vector<Token>, CompileError> Lexer::tokenize() {
             case '*': kind = TokenKind::Star; break;
             case '/': kind = TokenKind::Slash; break;
             case '%': kind = TokenKind::Percent; break;
-            case '^': kind = TokenKind::Caret; break;
-            case '~': kind = TokenKind::Tilde; break;
             case '=':
                 if (next == '=') { kind = TokenKind::EqEq; width = 2; }
                 else { kind = TokenKind::Assign; }
@@ -330,11 +328,11 @@ std::expected<std::vector<Token>, CompileError> Lexer::tokenize() {
                 break;
             case '&':
                 if (next == '&') { kind = TokenKind::AmpAmp; width = 2; }
-                else { kind = TokenKind::Amp; }
+                else { return std::unexpected(this->error("unexpected character '&'", loc)); }
                 break;
             case '|':
                 if (next == '|') { kind = TokenKind::PipePipe; width = 2; }
-                else { kind = TokenKind::Pipe; }
+                else { return std::unexpected(this->error("unexpected character '|'", loc)); }
                 break;
             default:
                 return std::unexpected(
