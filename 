@@ -1,0 +1,55 @@
+cmake_minimum_required(VERSION 3.25)
+project(EyeVM VERSION 1.0.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+option(EYEVM_BUILD_TESTS "Build EyeVM tests" ON)
+
+# Единые флаги предупреждений — применяются ко всем целям ниже.
+# -Werror пока лучше не включать, пока код только собирается в первый раз.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-Wall -Wextra -Wpedantic)
+endif()
+
+# --- Ветка compiler: библиотека компилятора Eye ---
+# ВАЖНО: ast.cpp в дереве пока нет. Либо создайте файл,
+# либо добавьте его позже одной строкой в список ниже.
+add_library(eyec STATIC
+    src/compiler/lexer.cpp
+    src/compiler/parser.cpp
+    src/compiler/sema.cpp
+    src/compiler/codegen.cpp
+    src/compiler/emit.cpp
+    src/compiler/compiler.cpp
+    # src/compiler/ast.cpp
+)
+
+# PUBLIC include/ — все потребители eyec автоматически видят
+# заголовки по имени: #include "lexer.hpp", #include "ast.hpp" и т.д.
+# PRIVATE src/ — внутренние заголовки, не торчащие наружу.
+target_include_directories(eyec
+    PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+# --- CLI eyecc ---
+# tools/eyecc.cpp пока нет — включаем цель только если файл появился.
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tools/eyecc.cpp)
+    add_executable(eyecc tools/eyecc.cpp)
+    target_link_libraries(eyecc PRIVATE eyec)
+else()
+    message(STATUS "tools/eyecc.cpp отсутствует — цель eyecc пропущена")
+endif()
+
+# Ветки loader/interpreter добавят здесь свои цели (eyevm, ядро VM) при слиянии.
+
+if(EYEVM_BUILD_TESTS)
+    enable_testing()
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
+        add_subdirectory(tests)
+    else()
+        message(STATUS "tests/CMakeLists.txt отсутствует — тесты пропущены")
+    endif()
+endif()
