@@ -46,6 +46,20 @@ expect 4 "check with extra argument" "$EYEVM" check "$dir/good.eyeb" extra
 
 expect 0 "check: valid file" "$EYEVM" check "$dir/good.eyeb"
 expect_text stdout "entry function: main" "check prints the entry function"
+# Informational output must not silently succeed when stdout is unwritable.
+if [ -c /dev/full ]; then
+    for command in --help -h --version check; do
+        args=("$command")
+        if [ "$command" = check ]; then args+=("$dir/good.eyeb"); fi
+        "$EYEVM" "${args[@]}" >/dev/full 2>"$dir/stderr"
+        got=$?
+        if [ "$got" -ne 1 ]; then
+            echo "FAIL: $command: output failure exit $got, expected 1"
+            failed=1
+        fi
+        expect_text stderr "RunIoWrite (302)" "$command: output failure is reported"
+    done
+fi
 expect 2 "check: wrong signature" "$EYEVM" check "$dir/bad_magic.eyeb"
 expect_text stderr "LoadBadMagic (100)" "wrong signature is reported"
 expect 2 "check: wrong checksum" "$EYEVM" check "$dir/bad_checksum.eyeb"

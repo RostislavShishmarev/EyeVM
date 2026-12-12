@@ -12,6 +12,7 @@
 #include "errors.hpp"
 #include "loader.hpp"
 #include "eyevm_cli.hpp"
+#include "cli_output.hpp"
 
 #ifdef EYEVM_HAS_VM
 #include "vm.hpp"
@@ -96,7 +97,8 @@ int runCheck(const std::filesystem::path& file) {
             entry_name = constantStringOrFallback(program->constants[entry.name_const], "<invalid>");
         }
     }
-    std::cout << "OK: " << file.string() << "\n"
+    return cli_output::write("eyevm", [&](std::ostream& out) {
+        out << "OK: " << file.string() << "\n"
               << "  format version: " << FORMAT_VERSION_MAJOR << "." << FORMAT_VERSION_MINOR << "\n"
               << "  entry function: " << entry_name << " (#"
               << program->entry_func << ")\n"
@@ -104,7 +106,7 @@ int runCheck(const std::filesystem::path& file) {
               << "  globals:        " << program->globals_init.size() << "\n"
               << "  functions:      " << program->functions.size() << "\n"
               << "  code size:      " << program->code.size() << " bytes\n";
-    return 0;
+    });
 }
 
 int runProgram(const std::filesystem::path& file) {
@@ -146,13 +148,13 @@ int eyevm_cli::run(int argc, char** argv) try {
 
     const std::string_view command = args[1];
     if (command == "--help" || command == "-h") {
-        printUsage(std::cout);
-        return 0;
+        return cli_output::write("eyevm", printUsage);
     }
     if (command == "--version") {
-        std::cout << "eyevm " << EYEVM_VERSION << " (.eyeb format "
-                  << FORMAT_VERSION_MAJOR << "." << FORMAT_VERSION_MINOR << ")\n";
-        return 0;
+        return cli_output::write("eyevm", [](std::ostream& out) {
+            out << "eyevm " << EYEVM_VERSION << " (.eyeb format "
+                << FORMAT_VERSION_MAJOR << "." << FORMAT_VERSION_MINOR << ")\n";
+        });
     }
     if (command == "run" || command == "check") {
         if (args.size() < 3) {

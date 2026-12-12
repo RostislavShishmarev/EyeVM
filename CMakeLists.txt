@@ -71,13 +71,25 @@ endif()
 
 # --- Компилятор eyecc (опционально) ---
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/eyecc.cpp")
-    file(GLOB EYE_COMPILER_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/compiler/*.cpp")
-    add_executable(eyecc tools/eyecc.cpp ${EYE_COMPILER_SOURCES})
-    target_link_libraries(eyecc PRIVATE eyevm_options)
+    add_library(eyec STATIC
+        src/compiler/lexer.cpp
+        src/compiler/ast.cpp
+        src/compiler/parser.cpp
+        src/compiler/sema.cpp
+        src/compiler/codegen.cpp
+        src/compiler/emit.cpp
+        src/compiler/compiler.cpp)
+    target_link_libraries(eyec PUBLIC eyevm_errors PRIVATE eyevm_bytecode)
+    target_include_directories(eyec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    add_executable(eyecc tools/eyecc.cpp)
+    target_link_libraries(eyecc PRIVATE eyec)
 endif()
 
 # --- Тесты ---
 if(EYEVM_BUILD_TESTS AND BUILD_TESTING)
+    if(TARGET eyec)
+        add_subdirectory(tests)
+    endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/loader_tests.cpp")
         add_executable(loader_tests tests/loader_tests.cpp)
         target_link_libraries(loader_tests PRIVATE eyevm_loader)
