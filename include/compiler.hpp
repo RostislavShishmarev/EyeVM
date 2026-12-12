@@ -2,11 +2,21 @@
 
 #include "errors.hpp"
 
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <string>
 
 namespace eyevm::compiler {
+
+struct CompileError {
+    ::ErrorCode code{::ErrorCode::Ok};
+    std::string message;
+    std::string file;
+    std::uint32_t line{0};
+    std::uint32_t column{0};
+    std::string source_line;
+};
 
 struct CompileOptions {
     bool debug_info = true;
