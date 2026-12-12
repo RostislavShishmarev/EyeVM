@@ -94,9 +94,3 @@ CALL принимает аргументы в порядке объявлени�
 | `0x84` | `PRINT_ENDL` | — | — |
 | `0x85` | `READ_INT` | — | — → v |
 | `0x86` | `READ_CHAR` | — | — → v |
-
-## Сборка и тестирование
-
-Режимы CMake, команды CTest, санитайзеров, покрытия и автономных benchmarks приведены в [README](../README.md). Связать библиотеку можно через цель `eyevm_runtime`.
-
-Восемь согласованных правил описаны в [контракте интеграции](integration-contract.md). Актуальные результаты приведены в [отчёте перед передачей](refactoring-report.md). [Диагностика](runtime-errors.md) · [История разработки](interpreter-progress.md) · [Исторический аудит Split/Coalesce](final-audit.md) · [Историческая проверка расширения хвоста](final-verification.md)
